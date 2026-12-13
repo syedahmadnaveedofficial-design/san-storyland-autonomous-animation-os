@@ -139,7 +139,7 @@ class AutonomousProductionPipeline:
                     }
                     for sc in screenplay.scenes
                 ]
-                results = list(render_scene_remote.map(payloads))
+                results = [r async for r in render_scene_remote.map.aio(payloads)]
                 for sc, res in zip(screenplay.scenes, results):
                     sc.shot_duration_sec = float(res["duration_sec"])
                     voice_meta_all.extend(res["voice_meta"])
