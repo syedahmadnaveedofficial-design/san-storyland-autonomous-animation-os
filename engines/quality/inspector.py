@@ -119,12 +119,25 @@ class IndependentQualityAssurance:
             if len(parts) < 2:
                 return {"vision_checked": False, "visual_score": None, "notes": "Keyframe extraction failed"}
 
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gemini_key}"
+            # dynamic Gemini Vision model lookup
             payload = {
                 "contents": [{"parts": parts}],
                 "generationConfig": {"temperature": 0.2, "maxOutputTokens": 450, "responseMimeType": "application/json"},
             }
             with httpx.Client(timeout=45.0) as client:
+                m_resp = client.get(f"https://generativelanguage.googleapis.com/v1beta/models?key={gemini_key}")
+                model_name = "models/gemini-2.5-flash"
+                if m_resp.status_code == 200:
+                    cands = [
+                        m["name"] for m in m_resp.json().get("models", [])
+                        if "generateContent" in m.get("supportedGenerationMethods", [])
+                        and "flash" in m.get("name", "").lower()
+                        and "tts" not in m.get("name", "").lower()
+                        and "image" not in m.get("name", "").lower()
+                    ]
+                    if cands:
+                        model_name = cands[0]
+                url = f"https://generativelanguage.googleapis.com/v1beta/{model_name}:generateContent?key={gemini_key}"
                 resp = client.post(url, json=payload)
                 if resp.status_code != 200:
                     return {"vision_checked": False, "visual_score": None, "notes": f"Vision HTTP {resp.status_code}"}
