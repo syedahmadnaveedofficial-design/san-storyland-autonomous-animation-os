@@ -1,0 +1,14 @@
+name = "san-storyland-os-v9"
+main = "src/index.ts"
+compatibility_date = "2025-05-01"
+workers_dev = true
+
+[vars]
+OWNER_EMAIL = "syedahmadnaveed.official@gmail.com"
+WORKER_BASE_URL = "https://san-storyland-storyland-render-worker.hf.space"
+MAX_AUTHORIZED_SPEND_PKR = "0"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "san-storyland-db"
+database_id = "REPLACE_IN_CI"

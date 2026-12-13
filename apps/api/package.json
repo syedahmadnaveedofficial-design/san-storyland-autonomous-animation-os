@@ -1,0 +1,14 @@
+{
+  "name": "san-storyland-api",
+  "version": "9.1.0",
+  "private": true,
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250501.0",
+    "typescript": "^5.5.0",
+    "wrangler": "^3.78.0"
+  }
+}
