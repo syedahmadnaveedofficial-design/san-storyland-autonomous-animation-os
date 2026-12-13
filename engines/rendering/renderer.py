@@ -174,7 +174,8 @@ class Native60FPSVectorRenderer:
                 proc.stdin.write(surface.get_data())
 
             proc.stdin.close()
-            _, stderr = proc.communicate()
+            stderr = proc.stderr.read() if proc.stderr else b""
+            proc.wait()
             if proc.returncode != 0:
                 raise RuntimeError(f"FFmpeg scene encode failed: {stderr.decode('utf-8', errors='ignore')[-500:]}")
         finally:
