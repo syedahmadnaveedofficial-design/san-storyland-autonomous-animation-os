@@ -4,7 +4,9 @@ import math
 
 import cairo
 
-def _q(ctx, cx, cy, x2, y2): ctx.curve_to(cx, cy, cx, cy, x2, y2)
+
+def _q(ctx: cairo.Context, cx: float, cy: float, x2: float, y2: float) -> None:
+    ctx.curve_to(cx, cy, cx, cy, x2, y2)
 
 
 class SouthAsianEnvironmentStudio:

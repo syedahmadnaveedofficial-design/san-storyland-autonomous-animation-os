@@ -117,39 +117,63 @@ class AutonomousWritersRoom:
         target_duration_sec: int = 570,
         job_id: str | None = None,
     ) -> dict[str, Any]:
-        target_words = max(220, int((target_duration_sec / 60.0) * 125))
+        target_words = max(220, int((target_duration_sec / 60.0) * 128))
+        want_long = target_duration_sec >= 420
         system = (
             "You are the complete 25-role SAN Storyland Writers' Room (Plot Architect, World Builder, "
             "Dialogue Writer, Comedy Writer, Emotional Story Writer, Sensory Storytelling Specialist, "
-            "Urdu/Hindi Language Specialist, Continuity Editor). Write a vivid, natural, emotionally "
-            "engaging traditional South Asian cartoon story ready for 2D skeletal animation. "
-            "Dialogue must sound like real conversational Pakistani Urdu / Indian Hindi (Roman Urdu/Hindi "
-            "plus native script where appropriate) — NEVER robotic, NEVER preachy."
+            "Urdu/Hindi Language Specialist, Continuity Editor). Write a rich, deeply engaging traditional "
+            "South Asian cartoon screenplay with natural Pakistani Urdu / Indian Hindi dialogue (Roman Urdu/Hindi "
+            "plus Devanagari text_hindi and Urdu text_urdu). Vary locations across at least 5 distinct presets "
+            "(winter_village_chai_stall, village_kitchen_interior, south_asian_village_bazaar, "
+            "village_farm_fields, village_courtyard_warm, village_night_lane) and vary camera_angle "
+            "(establishing, wide, two_shot, medium, close_up, reaction, over_the_shoulder, insert, tracking). "
+            "NEVER repeat scenes or add robotic filler."
         )
-        user = (
-            f"Winning Concept: {concept.model_dump_json()}\n"
-            f"Target Language: {language.value}\n"
-            f"Target Duration: {target_duration_sec} seconds (~{target_words} spoken words)\n"
-            "Return JSON with keys:\n"
-            "- title: str\n"
-            "- synopsis: str\n"
-            "- moral: str\n"
-            "- characters: list of 3-5 dicts {name, role, gender (male|female|child_boy|child_girl|elder_male|elder_female), "
-            "age_group (child|young_adult|middle_aged|elder), archetype, clothing_style, skin_tone_hex, "
-            "outfit_primary_hex, outfit_secondary_hex, walk_style}\n"
-            "- acts: list of 8-12 scenes, each {location, environment_preset, time_of_day, weather, "
-            "camera_angle, music_mood, food_action (optional str), dialogue: list of {speaker, is_narration, "
-            "text_roman, text_urdu, text_hindi, emotion, gesture, pause_after_sec}}"
-        )
-        story: dict[str, Any]
-        try:
-            story = await self.llm.complete_json(
-                system, user, job_id=job_id, temperature=0.8, max_tokens=6000
+        if want_long:
+            # 2-pass multi-act writers' room for genuine 9-10 minute (1,050-1,350 spoken words) episodes
+            part1_prompt = (
+                f"Winning Concept: {concept.model_dump_json()}\n"
+                f"Target Language: {language.value}\n"
+                f"Write PART 1 (Scenes 1 to 5: Opening Hook, Village & Character Intro, Food/Cooking Sequence, "
+                f"Main Conflict, Escalating Situational Comedy) with ~{target_words // 2} spoken words (~6-7 dialogue lines per scene).\n"
+                "Return JSON: {title, synopsis, moral, characters: [4-5 rich South Asian characters], acts: [5 scenes]}"
             )
-            if not story.get("acts"):
-                raise ValueError("Missing acts in LLM story output.")
-        except Exception:
-            story = self._build_structured_original_story(concept, language, target_duration_sec)
+            try:
+                story = await self.llm.complete_json(
+                    system, part1_prompt, job_id=job_id, temperature=0.8, max_tokens=6000
+                )
+                if not story.get("acts"):
+                    raise ValueError("Missing Part 1 acts.")
+                part2_prompt = (
+                    f"Continue the exact same story '{story.get('title')}' with the exact same characters: "
+                    f"{[c.get('name') for c in story.get('characters', [])]}.\n"
+                    f"Write PART 2 (Scenes 6 to 10: Emotional Doubt, Clever Turning Point, High-Stakes Bazaar/Village Climax, "
+                    f"Heartfelt Resolution, Memorable Natural Moral Ending) with ~{target_words // 2} spoken words (~6-7 dialogue lines per scene).\n"
+                    "Return JSON: {acts: [5 scenes]}"
+                )
+                part2 = await self.llm.complete_json(
+                    system, part2_prompt, job_id=job_id, temperature=0.8, max_tokens=6000
+                )
+                if part2.get("acts"):
+                    story["acts"].extend(part2["acts"])
+            except Exception:
+                story = self._build_structured_original_story(concept, language, target_duration_sec)
+        else:
+            user = (
+                f"Winning Concept: {concept.model_dump_json()}\n"
+                f"Target Language: {language.value}\n"
+                f"Target Duration: {target_duration_sec} seconds (~{target_words} spoken words)\n"
+                "Return JSON: {title, synopsis, moral, characters, acts: [4-6 scenes]}"
+            )
+            try:
+                story = await self.llm.complete_json(
+                    system, user, job_id=job_id, temperature=0.8, max_tokens=6000
+                )
+                if not story.get("acts"):
+                    raise ValueError("Missing acts in LLM story output.")
+            except Exception:
+                story = self._build_structured_original_story(concept, language, target_duration_sec)
 
         # Verify originality against private creative memory
         all_lines = " ".join(

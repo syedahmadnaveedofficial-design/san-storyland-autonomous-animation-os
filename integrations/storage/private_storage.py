@@ -74,6 +74,12 @@ class PrivateStorageClient:
         self.firewall.reconcile("backblaze_b2", max(0.0001, size_gb), max(0.0001, size_gb), job_id)
         return {"bucket": self.b2_bucket, "key": object_key, "storage": "backblaze_b2"}
 
+    def download_private_file(self, object_key: str, dest_path: Path) -> Path:
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        s3 = self._get_b2_client()
+        s3.download_file(self.b2_bucket, object_key, str(dest_path))
+        return dest_path
+
     def generate_private_download_url(self, object_key: str, expires_in_sec: int = 900) -> str:
         s3 = self._get_b2_client()
         return s3.generate_presigned_url(

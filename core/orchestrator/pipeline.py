@@ -51,7 +51,7 @@ class AutonomousProductionPipeline:
         self.voice_studio = UrduHindiVoiceStudio(strict_neural_only=strict_neural_tts)
         self.lipsync = UrduHindiLipSyncEngine()
         self.audio_master = AudioMasteringEngine()
-        self.renderer = Native60FPSVectorRenderer()
+        self.renderer = Native60FPSVectorRenderer(firewall=self.firewall)
         self.editor = VideoEditorAndPackager()
         self.qa = IndependentQualityAssurance()
         self.healer = AutonomousSelfHealingEngine()
@@ -107,73 +107,110 @@ class AutonomousProductionPipeline:
 
             chars_by_id = {c.character_id: c for c in screenplay.characters}
 
-            # 9. VOICE_GENERATION & 10. LIP_SYNC_GENERATION
-            self.sm.transition(job, ProductionState.VOICE_GENERATION, "Synthesizing Urdu/Hindi dialogue")
-            scene_audio_paths: dict[str, Path] = {}
-            scene_visemes: dict[str, list] = {}
-            voice_meta_all: list[dict[str, Any]] = []
+            # 9-11. PARALLEL SCENE RENDERING ON MODAL (eliminates 30-min timeout for 9-10 min episodes!)
+            import os as _os
+            use_parallel_modal = bool(
+                upload_to_private_storage
+                and not allow_test_fixture_audio
+                and _os.environ.get("MODAL_ENVIRONMENT")
+                and len(screenplay.scenes) >= 2
+            )
 
-            for scene in screenplay.scenes:
-                line_wavs: list[tuple[Path, float]] = []
-                visemes = []
-                cursor_sec = 0.4
-                for ln in scene.dialogue:
-                    wav_path = work_dir / "voice" / f"{ln.line_id}.wav"
-                    v_profile = (
-                        "narrator"
-                        if ln.is_narration
-                        else (chars_by_id[ln.speaker_id].voice_profile_id if ln.speaker_id in chars_by_id else "narrator")
-                    )
-                    meta = self.voice_studio.synthesize_line(
-                        ln,
-                        v_profile,
-                        req.language,
-                        wav_path,
-                        allow_test_fixture_audio=allow_test_fixture_audio,
-                    )
-                    voice_meta_all.append(meta)
-                    actual_dur = float(meta["duration_sec"])
-                    ln.duration_sec = actual_dur
-                    ln.audio_path = str(wav_path)
-                    line_wavs.append((wav_path, ln.pause_after_sec))
-
-                    if not ln.is_narration:
-                        visemes.extend(
-                            self.lipsync.align_audio_to_visemes(
-                                wav_path, ln.text_roman, ln.speaker_id, fps=req.target_fps, start_offset_sec=cursor_sec
-                            )
-                        )
-                    cursor_sec += actual_dur + ln.pause_after_sec
-
-                scene.shot_duration_sec = round(max(3.0, cursor_sec + 0.4), 2)
-                scene_visemes[scene.scene_id] = visemes
-                master_wav = work_dir / "audio" / f"{scene.scene_id}_master.wav"
-                self.audio_master.mix_and_master_scene(
-                    line_wavs, scene.shot_duration_sec, scene.music_mood, master_wav
-                )
-                scene_audio_paths[scene.scene_id] = master_wav
-
-            self.sm.transition(job, ProductionState.LIP_SYNC_GENERATION, "Aligned Urdu/Hindi visemes")
-            self.sm.transition(job, ProductionState.ANIMATION_PRODUCTION, "Generating skeletal keyframes")
-
-            # 11. REMOTE_RENDERING (Native 1080p60+ Cairo Vector -> H.264 Rec.709)
-            self.sm.transition(job, ProductionState.REMOTE_RENDERING, "Rendering native 1080p60 scenes")
             scene_mp4s: list[Path] = []
             render_stats: list[dict[str, Any]] = []
-            for scene in screenplay.scenes:
-                out_scene = work_dir / "scenes" / f"{scene.scene_id}.mp4"
-                st = self.renderer.render_scene(
-                    scene=scene,
-                    characters_by_id=chars_by_id,
-                    viseme_timeline=scene_visemes[scene.scene_id],
-                    master_audio_wav=scene_audio_paths[scene.scene_id],
-                    out_mp4=out_scene,
-                    width=req.width,
-                    height=req.height,
-                    fps=req.target_fps,
-                )
-                scene_mp4s.append(out_scene)
-                render_stats.append(st)
+            voice_meta_all: list[dict[str, Any]] = []
+
+            if use_parallel_modal:
+                self.sm.transition(job, ProductionState.VOICE_GENERATION, "Dispatching parallel Modal scene workers")
+                self.sm.transition(job, ProductionState.LIP_SYNC_GENERATION, "Parallel lip-sync & audio mastering")
+                self.sm.transition(job, ProductionState.ANIMATION_PRODUCTION, "Parallel 2D skeletal animation")
+                self.sm.transition(job, ProductionState.REMOTE_RENDERING, f"Rendering {len(screenplay.scenes)} scenes in parallel on Modal")
+                from worker.modal_worker import render_scene_remote
+
+                payloads = [
+                    {
+                        "job_id": job.job_id,
+                        "language": req.language.value,
+                        "width": req.width,
+                        "height": req.height,
+                        "fps": req.target_fps,
+                        "scene": sc.model_dump(mode="json"),
+                        "characters_by_id": {k: v.model_dump(mode="json") for k, v in chars_by_id.items()},
+                    }
+                    for sc in screenplay.scenes
+                ]
+                results = list(render_scene_remote.map(payloads))
+                for sc, res in zip(screenplay.scenes, results):
+                    sc.shot_duration_sec = float(res["duration_sec"])
+                    voice_meta_all.extend(res["voice_meta"])
+                    render_stats.append(res["render_stats"])
+                    local_sc = work_dir / "scenes" / f"{sc.scene_id}.mp4"
+                    self.storage.download_private_file(res["b2_key"], local_sc)
+                    scene_mp4s.append(local_sc)
+            else:
+                self.sm.transition(job, ProductionState.VOICE_GENERATION, "Synthesizing Urdu/Hindi dialogue")
+                scene_audio_paths: dict[str, Path] = {}
+                scene_visemes: dict[str, list] = {}
+
+                for scene in screenplay.scenes:
+                    line_wavs: list[tuple[Path, float]] = []
+                    visemes = []
+                    cursor_sec = 0.4
+                    for ln in scene.dialogue:
+                        wav_path = work_dir / "voice" / f"{ln.line_id}.wav"
+                        v_profile = (
+                            "narrator"
+                            if ln.is_narration
+                            else (chars_by_id[ln.speaker_id].voice_profile_id if ln.speaker_id in chars_by_id else "narrator")
+                        )
+                        meta = self.voice_studio.synthesize_line(
+                            ln,
+                            v_profile,
+                            req.language,
+                            wav_path,
+                            allow_test_fixture_audio=allow_test_fixture_audio,
+                        )
+                        voice_meta_all.append(meta)
+                        actual_dur = float(meta["duration_sec"])
+                        ln.duration_sec = actual_dur
+                        ln.audio_path = str(wav_path)
+                        line_wavs.append((wav_path, ln.pause_after_sec))
+
+                        if not ln.is_narration:
+                            visemes.extend(
+                                self.lipsync.align_audio_to_visemes(
+                                    wav_path, ln.text_roman, ln.speaker_id, fps=req.target_fps, start_offset_sec=cursor_sec
+                                )
+                            )
+                        cursor_sec += actual_dur + ln.pause_after_sec
+
+                    scene.shot_duration_sec = round(max(3.0, cursor_sec + 0.4), 2)
+                    scene_visemes[scene.scene_id] = visemes
+                    master_wav = work_dir / "audio" / f"{scene.scene_id}_master.wav"
+                    self.audio_master.mix_and_master_scene(
+                        line_wavs, scene.shot_duration_sec, scene.music_mood, master_wav, sfx_cues=scene.sound_effects
+                    )
+                    scene_audio_paths[scene.scene_id] = master_wav
+
+                self.sm.transition(job, ProductionState.LIP_SYNC_GENERATION, "Aligned Urdu/Hindi visemes")
+                self.sm.transition(job, ProductionState.ANIMATION_PRODUCTION, "Generating skeletal keyframes")
+
+                self.sm.transition(job, ProductionState.REMOTE_RENDERING, "Rendering native 1080p60 scenes")
+                for scene in screenplay.scenes:
+                    out_scene = work_dir / "scenes" / f"{scene.scene_id}.mp4"
+                    st = self.renderer.render_scene(
+                        scene=scene,
+                        characters_by_id=chars_by_id,
+                        viseme_timeline=scene_visemes[scene.scene_id],
+                        master_audio_wav=scene_audio_paths[scene.scene_id],
+                        out_mp4=out_scene,
+                        width=req.width,
+                        height=req.height,
+                        fps=req.target_fps,
+                        job_id=job.job_id,
+                    )
+                    scene_mp4s.append(out_scene)
+                    render_stats.append(st)
 
             # 12. POST_PRODUCTION (Final Assembly)
             self.sm.transition(job, ProductionState.POST_PRODUCTION, "Assembling Final_Video.mp4")

@@ -108,6 +108,14 @@ class ZeroCostFinancialFirewall:
                 no_card_verified=True,
                 privacy_safe=True,
             ),
+            "cloudflare_workers_ai": ProviderQuotaPolicy(
+                provider="cloudflare_workers_ai",
+                unit="neurons_per_day",
+                free_limit=9000.0,  # safety margin below 10,000 free Neurons/day (hard-capped on Free plan)
+                commercial_allowed=True,
+                no_card_verified=True,
+                privacy_safe=True,
+            ),
             "modal_free_burst": ProviderQuotaPolicy(
                 provider="modal_free_burst",
                 unit="usd_credit",
