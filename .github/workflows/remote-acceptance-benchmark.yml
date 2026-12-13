@@ -66,7 +66,7 @@ jobs:
 
           # Invoke live signed remote production
           t0 = time.monotonic()
-          resp = httpx.post(url + path, headers=headers, content=body, timeout=1500.0)
+          resp = httpx.post(url + path, headers=headers, content=body, timeout=1500.0, follow_redirects=True)
           wall_sec = round(time.monotonic() - t0, 2)
           print("LIVE_BENCHMARK_HTTP_STATUS:", resp.status_code, "WALL_SEC:", wall_sec)
           data = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {"raw": resp.text[:400]}
