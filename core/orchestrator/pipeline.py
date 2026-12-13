@@ -125,7 +125,10 @@ class AutonomousProductionPipeline:
                 self.sm.transition(job, ProductionState.LIP_SYNC_GENERATION, "Parallel lip-sync & audio mastering")
                 self.sm.transition(job, ProductionState.ANIMATION_PRODUCTION, "Parallel 2D skeletal animation")
                 self.sm.transition(job, ProductionState.REMOTE_RENDERING, f"Rendering {len(screenplay.scenes)} scenes in parallel on Modal")
-                from worker.modal_worker import render_scene_remote
+                import modal as _modal
+                
+                render_scene_remote = _modal.Function.from_name("san-storyland-render-worker-v9", "render_scene_remote")
+
 
                 payloads = [
                     {
