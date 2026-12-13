@@ -5,6 +5,8 @@ from typing import Tuple
 
 import cairo
 
+def _q(ctx, cx, cy, x2, y2): ctx.curve_to(cx, cy, cx, cy, x2, y2)
+
 from engines.rigging.skeleton import CharacterPoseState
 from schemas.production import CharacterAppearance
 
@@ -73,7 +75,7 @@ class TraditionalCharacterStudio:
         ctx.move_to(-38 * s * bw, -82 * s + pose.breathing_offset)
         ctx.line_to(38 * s * bw, -82 * s + pose.breathing_offset)
         ctx.line_to(48 * s * bw, 62 * s + pose.breathing_offset)
-        ctx.quadratic_curve_to(0, 74 * s + pose.breathing_offset, -48 * s * bw, 62 * s + pose.breathing_offset)
+        _q(ctx, 0, 74 * s + pose.breathing_offset, -48 * s * bw, 62 * s + pose.breathing_offset)
         ctx.close_path()
         ctx.set_source_rgb(*primary)
         ctx.fill_preserve()
@@ -99,7 +101,7 @@ class TraditionalCharacterStudio:
 
         if "shawl" in char.clothing_style or "dupatta" in char.clothing_style:
             ctx.move_to(-40 * s * bw, -78 * s + pose.breathing_offset)
-            ctx.quadratic_curve_to(
+            _q(ctx, 
                 -10 * s + pose.shawl_sway,
                 -22 * s + pose.breathing_offset,
                 38 * s * bw + pose.shawl_sway * 0.5,
@@ -292,7 +294,7 @@ class TraditionalCharacterStudio:
 
         # Nose
         ctx.move_to(8 * s * f, -2 * s)
-        ctx.quadratic_curve_to(16 * s * f, 6 * s, 7 * s * f, 10 * s)
+        _q(ctx, 16 * s * f, 6 * s, 7 * s * f, 10 * s)
         ctx.set_source_rgb(*self.INK)
         ctx.set_line_width(2.4 * s)
         ctx.stroke()
@@ -300,9 +302,9 @@ class TraditionalCharacterStudio:
         # Moustache for elder/adult male characters
         if char.gender in ("elder_male", "male"):
             ctx.move_to(6 * s * f, 15 * s)
-            ctx.quadratic_curve_to(-8 * s * f, 13 * s, -16 * s * f, 20 * s)
+            _q(ctx, -8 * s * f, 13 * s, -16 * s * f, 20 * s)
             ctx.move_to(6 * s * f, 15 * s)
-            ctx.quadratic_curve_to(20 * s * f, 13 * s, 26 * s * f, 19 * s)
+            _q(ctx, 20 * s * f, 13 * s, 26 * s * f, 19 * s)
             ctx.set_source_rgb(*hair_rgb)
             ctx.set_line_width(5.2 * s)
             ctx.stroke()
@@ -326,7 +328,7 @@ class TraditionalCharacterStudio:
         ctx.translate(mx, my)
         if viseme == "REST" or jaw_open < 0.08:
             ctx.move_to(-12 * s, 0)
-            ctx.quadratic_curve_to(0, smile * 10 * s, 12 * s, 0)
+            _q(ctx, 0, smile * 10 * s, 12 * s, 0)
             ctx.set_source_rgb(*self.INK)
             ctx.set_line_width(2.8 * s)
             ctx.stroke()
@@ -344,8 +346,8 @@ class TraditionalCharacterStudio:
             w = (14.0 if viseme in ("AA", "EE") else 11.0) * s
             h = max(4.0, 14.0 * jaw_open) * s
             ctx.move_to(-w, -h * 0.25)
-            ctx.quadratic_curve_to(0, -h * 0.4, w, -h * 0.25)
-            ctx.quadratic_curve_to(0, h * 1.15, -w, -h * 0.25)
+            _q(ctx, 0, -h * 0.4, w, -h * 0.25)
+            _q(ctx, 0, h * 1.15, -w, -h * 0.25)
             ctx.close_path()
             ctx.set_source_rgb(0.48, 0.13, 0.15)
             ctx.fill_preserve()
