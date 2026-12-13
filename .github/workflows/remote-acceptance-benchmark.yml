@@ -1,0 +1,87 @@
+name: Remote Acceptance Benchmark (Live Modal Worker)
+
+on:
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: "Topic or moral for remote benchmark"
+        required: true
+        default: "Sardi mein ek gareeb chai wale ki kahani, moral imaandari."
+      target_duration_sec:
+        description: "Target duration in seconds (default 540 = 9 min)"
+        required: true
+        default: "540"
+
+permissions:
+  contents: read
+
+jobs:
+  run-remote-benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Invoke live HMAC-authenticated Modal worker and verify sanitized telemetry
+        env:
+          WORKER_AUTH_SECRET: ${{ secrets.WORKER_AUTH_SECRET }}
+          WORKER_URL: https://syedahmadnaveed-official--san-storyland-render-worker-v9-791f4c.us-east.modal.run
+          BENCH_TOPIC: ${{ github.event.inputs.topic }}
+          BENCH_DURATION: ${{ github.event.inputs.target_duration_sec }}
+        run: |
+          pip install httpx
+          python - << 'EOF'
+          import hashlib, hmac, json, os, secrets, time, httpx
+
+          secret = os.environ["WORKER_AUTH_SECRET"].encode("utf-8")
+          url = os.environ["WORKER_URL"].rstrip("/")
+          path = "/api/v1/produce"
+          payload = {
+              "job_id": f"bench_{secrets.token_hex(4)}",
+              "topic": os.environ["BENCH_TOPIC"],
+              "language": "urdu",
+              "target_duration_sec": int(os.environ["BENCH_DURATION"]),
+              "target_fps": 60,
+              "width": 1920,
+              "height": 1080,
+          }
+          body = json.dumps(payload).encode("utf-8")
+          ts = str(int(time.time()))
+          nonce = secrets.token_hex(16)
+          body_hash = hashlib.sha256(body).hexdigest()
+          canonical = f"POST\n{path}\n{ts}\n{nonce}\n{body_hash}".encode("utf-8")
+          sig = hmac.new(secret, canonical, hashlib.sha256).hexdigest()
+
+          headers = {
+              "Content-Type": "application/json",
+              "X-Storyland-Timestamp": ts,
+              "X-Storyland-Nonce": nonce,
+              "X-Storyland-Signature": sig,
+          }
+          # Verify unauthorized request is rejected (security check)
+          unauth = httpx.post(url + path, content=body, timeout=30.0)
+          print("UNAUTH_CHECK_STATUS:", unauth.status_code)
+          assert unauth.status_code == 401, f"Expected 401 for unsigned request, got {unauth.status_code}"
+
+          # Invoke live signed remote production
+          t0 = time.monotonic()
+          resp = httpx.post(url + path, headers=headers, content=body, timeout=1500.0)
+          wall_sec = round(time.monotonic() - t0, 2)
+          print("LIVE_BENCHMARK_HTTP_STATUS:", resp.status_code, "WALL_SEC:", wall_sec)
+          data = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {"raw": resp.text[:400]}
+          # Strictly redact any private URLs or story content from public logs
+          sanitized = {
+              "job_id": data.get("job_id"),
+              "state": data.get("state"),
+              "concepts_evaluated": data.get("concepts_evaluated"),
+              "elapsed_minutes": data.get("elapsed_minutes"),
+              "b2_uploaded": bool((data.get("delivery_manifest") or {}).get("b2_video")),
+              "quality_report": data.get("quality_report"),
+              "repair_plan": data.get("repair_plan"),
+              "detail": data.get("detail"),
+          }
+          print("BENCHMARK_TELEMETRY:", json.dumps(sanitized, indent=2))
+          if resp.status_code != 200:
+              raise SystemExit(1)
+          EOF
