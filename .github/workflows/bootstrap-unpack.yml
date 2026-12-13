@@ -1,0 +1,32 @@
+name: Bootstrap Unpack V9.1 Source Tree
+
+on:
+  push:
+    paths:
+      - "san_storyland_v91_bundle.tar.gz"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack V9.1 modular repository tree and trigger CI/CD
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -f san_storyland_v91_bundle.tar.gz ]; then
+            tar -xzf san_storyland_v91_bundle.tar.gz
+            rm -f san_storyland_v91_bundle.tar.gz
+            find schemas security core engines integrations worker -type d -exec touch {}/__init__.py \;
+            git config user.name "SAN Storyland Bot"
+            git config user.email "syedahmadnaveed.official@gmail.com"
+            git add -A
+            git commit -m "feat(v9.1): initialize SAN Storyland Autonomous Animation Intelligence OS V9.1"
+            git push origin main
+            gh workflow run ci-cd.yml --ref main || true
+          fi
