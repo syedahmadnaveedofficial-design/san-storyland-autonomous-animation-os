@@ -26,8 +26,52 @@ jobs:
           pip install -e ".[dev]"
           pytest -v
 
-  deploy-cloudflare-control-plane:
+  deploy-modal-render-worker:
     needs: test-python-engines
+    runs-on: ubuntu-latest
+    outputs:
+      worker_url: ${{ steps.modal_deploy.outputs.worker_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Deploy hardened FastAPI render worker to Modal (zero-card free tier)
+        id: modal_deploy
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          B2_BUCKET_NAME: ${{ secrets.B2_BUCKET_NAME }}
+          B2_ENDPOINT: ${{ secrets.B2_ENDPOINT }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          WORKER_AUTH_SECRET: ${{ secrets.WORKER_AUTH_SECRET }}
+        run: |
+          pip install modal
+          modal secret create san-storyland-secrets --force \
+            HF_TOKEN="$HF_TOKEN" \
+            B2_KEY_ID="$B2_KEY_ID" \
+            B2_APPLICATION_KEY="$B2_APPLICATION_KEY" \
+            B2_BUCKET_NAME="$B2_BUCKET_NAME" \
+            B2_ENDPOINT="$B2_ENDPOINT" \
+            GROQ_API_KEY="$GROQ_API_KEY" \
+            OPENROUTER_API_KEY="$OPENROUTER_API_KEY" \
+            GEMINI_API_KEY="$GEMINI_API_KEY" \
+            WORKER_AUTH_SECRET="$WORKER_AUTH_SECRET" \
+            MODAL_MAX_SPEND_USD="0.80" \
+            MAX_AUTHORIZED_SPEND_PKR="0" \
+            ALLOW_LOCAL_COMPUTE="false"
+          OUT=$(modal deploy worker/modal_worker.py 2>&1)
+          echo "$OUT"
+          URL=$(echo "$OUT" | grep -oE 'https://[a-zA-Z0-9._-]+\.modal\.run' | head -n 1 || true)
+          echo "worker_url=$URL" >> "$GITHUB_OUTPUT"
+
+  deploy-cloudflare-control-plane:
+    needs: [test-python-engines, deploy-modal-render-worker]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -41,14 +85,19 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WORKER_AUTH_SECRET: ${{ secrets.WORKER_AUTH_SECRET }}
           OWNER_SESSION_SECRET: ${{ secrets.OWNER_SESSION_SECRET }}
+          WORKER_URL: ${{ needs.deploy-modal-render-worker.outputs.worker_url }}
         run: |
           npm install
           DB_ID=$(npx wrangler d1 list --json | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); const f=d.find(x=>x.name==='san-storyland-db'); console.log(f?f.uuid:'');")
           if [ -z "$DB_ID" ]; then
-            DB_ID=$(npx wrangler d1 create san-storyland-db --json | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.uuid||'');")
+            npx wrangler d1 create san-storyland-db || true
+            DB_ID=$(npx wrangler d1 list --json | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); const f=d.find(x=>x.name==='san-storyland-db'); console.log(f?f.uuid:'');")
           fi
           sed -i "s/REPLACE_IN_CI/$DB_ID/g" wrangler.toml
-          npx wrangler d1 execute san-storyland-db --remote --file=../../database/migrations/0001_initial.sql
+          if [ -n "$WORKER_URL" ]; then
+            sed -i "s|https://san-storyland-storyland-render-worker.hf.space|$WORKER_URL|g" wrangler.toml
+          fi
+          npx wrangler d1 execute san-storyland-db --remote --yes --file=../../database/migrations/0001_initial.sql
           npx wrangler deploy
           if [ -n "$WORKER_AUTH_SECRET" ]; then
             printf "%s" "$WORKER_AUTH_SECRET" | npx wrangler secret put WORKER_AUTH_SECRET
@@ -56,59 +105,3 @@ jobs:
           if [ -n "$OWNER_SESSION_SECRET" ]; then
             printf "%s" "$OWNER_SESSION_SECRET" | npx wrangler secret put OWNER_SESSION_SECRET
           fi
-
-  deploy-huggingface-render-worker:
-    needs: test-python-engines
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: Deploy hardened Docker render worker to public CPU Basic Space
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
-          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
-          B2_BUCKET_NAME: ${{ secrets.B2_BUCKET_NAME }}
-          B2_ENDPOINT: ${{ secrets.B2_ENDPOINT }}
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          WORKER_AUTH_SECRET: ${{ secrets.WORKER_AUTH_SECRET }}
-        run: |
-          pip install huggingface-hub
-          python - << 'EOF'
-          import os, shutil, tempfile
-          from pathlib import Path
-          from huggingface_hub import HfApi
-
-          api = HfApi(token=os.environ["HF_TOKEN"])
-          space_id = "san-storyland/storyland-render-worker"
-          api.create_repo(
-              repo_id=space_id,
-              repo_type="space",
-              space_sdk="docker",
-              private=False,
-              exist_ok=True,
-          )
-          stage = Path(tempfile.mkdtemp())
-          shutil.copy("worker/Dockerfile", stage / "Dockerfile")
-          shutil.copy("pyproject.toml", stage / "pyproject.toml")
-          for d in ("schemas", "security", "core", "engines", "integrations", "worker"):
-              shutil.copytree(d, stage / d)
-          (stage / "README.md").write_text(
-              "---\ntitle: SAN Storyland Render Worker\nsdk: docker\napp_port: 7860\n---\n# SAN Storyland V9.1 Hardened Remote Worker\n",
-              encoding="utf-8",
-          )
-          api.upload_folder(
-              folder_path=str(stage),
-              repo_id=space_id,
-              repo_type="space",
-              commit_message="Deploy SAN Storyland V9.1 hardened render worker",
-          )
-          for key in ("HF_TOKEN", "B2_KEY_ID", "B2_APPLICATION_KEY", "B2_BUCKET_NAME", "B2_ENDPOINT", "GROQ_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "WORKER_AUTH_SECRET"):
-              val = os.environ.get(key, "").strip()
-              if val:
-                  api.add_space_secret(repo_id=space_id, key=key, value=val)
-          EOF
