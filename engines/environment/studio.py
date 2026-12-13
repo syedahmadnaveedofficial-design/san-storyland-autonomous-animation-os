@@ -4,6 +4,8 @@ import math
 
 import cairo
 
+def _q(ctx, cx, cy, x2, y2): ctx.curve_to(cx, cy, cx, cy, x2, y2)
+
 
 class SouthAsianEnvironmentStudio:
     """
@@ -88,8 +90,8 @@ class SouthAsianEnvironmentStudio:
             by = 190 + b * 24 + math.sin(t * 5 + b) * 6
             wing = math.sin(t * 10 + b) * 7
             ctx.move_to(bx - 14, by - wing)
-            ctx.quadratic_curve_to(bx - 6, by - 8, bx, by)
-            ctx.quadratic_curve_to(bx + 6, by - 8, bx + 14, by - wing)
+            _q(ctx, bx - 6, by - 8, bx, by)
+            _q(ctx, bx + 6, by - 8, bx + 14, by - wing)
             ctx.set_source_rgb(0.22, 0.18, 0.16)
             ctx.set_line_width(2.4)
             ctx.stroke()
@@ -172,9 +174,9 @@ class SouthAsianEnvironmentStudio:
         sway = math.sin(t * 1.6) * 10.0
         # Trunk
         ctx.move_to(x - 24, y)
-        ctx.quadratic_curve_to(x - 10, y - 130, x + sway * 0.4, y - 240)
+        _q(ctx, x - 10, y - 130, x + sway * 0.4, y - 240)
         ctx.line_to(x + 28 + sway * 0.4, y - 240)
-        ctx.quadratic_curve_to(x + 18, y - 130, x + 26, y)
+        _q(ctx, x + 18, y - 130, x + 26, y)
         ctx.close_path()
         ctx.set_source_rgb(0.38, 0.25, 0.15)
         ctx.fill_preserve()
