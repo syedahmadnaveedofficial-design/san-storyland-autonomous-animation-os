@@ -4,6 +4,8 @@ import math
 
 import cairo
 
+def _q(ctx, cx, cy, x2, y2): ctx.curve_to(cx, cy, cx, cy, x2, y2)
+
 from schemas.production import FoodActionSpec
 
 
@@ -40,8 +42,8 @@ class FoodAnimationEngine:
         # Animated flames inside stove opening
         flicker = math.sin(t * 14.0) * 6.0 * s
         ctx.move_to(-26 * s, 60 * s)
-        ctx.quadratic_curve_to(-10 * s, 20 * s + flicker, 0, 32 * s - flicker * 0.5)
-        ctx.quadratic_curve_to(14 * s, 18 * s - flicker, 26 * s, 60 * s)
+        _q(ctx, -10 * s, 20 * s + flicker, 0, 32 * s - flicker * 0.5)
+        _q(ctx, 14 * s, 18 * s - flicker, 26 * s, 60 * s)
         ctx.close_path()
         ctx.set_source_rgb(0.98, 0.48, 0.14)
         ctx.fill()
@@ -85,7 +87,7 @@ class FoodAnimationEngine:
             if spec.action_type == "pour_liquid":
                 wobble = math.sin(t * 16.0) * 2.5 * s
                 ctx.move_to(48 * s, -54 * s)
-                ctx.quadratic_curve_to(74 * s + wobble, -36 * s, 93 * s, -4 * s)
+                _q(ctx, 74 * s + wobble, -36 * s, 93 * s, -4 * s)
                 ctx.set_source_rgb(0.76, 0.48, 0.22)
                 ctx.set_line_width(7.0 * s)
                 ctx.set_line_cap(cairo.LINE_CAP_ROUND)
