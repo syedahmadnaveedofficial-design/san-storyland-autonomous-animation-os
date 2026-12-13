@@ -136,12 +136,12 @@ class AutonomousWritersRoom:
                 f"Winning Concept: {concept.model_dump_json()}\n"
                 f"Target Language: {language.value}\n"
                 f"Write PART 1 (Scenes 1 to 5: Opening Hook, Village & Character Intro, Food/Cooking Sequence, "
-                f"Main Conflict, Escalating Situational Comedy) with ~{target_words // 2} spoken words (~6-7 dialogue lines per scene).\n"
+                f"Main Conflict, Escalating Situational Comedy) with ~{target_words // 2} spoken words — 5 scenes with 5-6 expressive conversational dialogue lines per scene (each line 18-24 words in text_roman + Devanagari text_hindi).\n"
                 "Return JSON: {title, synopsis, moral, characters: [4-5 rich South Asian characters], acts: [5 scenes]}"
             )
             try:
                 story = await self.llm.complete_json(
-                    system, part1_prompt, job_id=job_id, temperature=0.8, max_tokens=6000
+                    system, part1_prompt, job_id=job_id, temperature=0.8, max_tokens=3200
                 )
                 if not story.get("acts"):
                     raise ValueError("Missing Part 1 acts.")
@@ -149,11 +149,11 @@ class AutonomousWritersRoom:
                     f"Continue the exact same story '{story.get('title')}' with the exact same characters: "
                     f"{[c.get('name') for c in story.get('characters', [])]}.\n"
                     f"Write PART 2 (Scenes 6 to 10: Emotional Doubt, Clever Turning Point, High-Stakes Bazaar/Village Climax, "
-                    f"Heartfelt Resolution, Memorable Natural Moral Ending) with ~{target_words // 2} spoken words (~6-7 dialogue lines per scene).\n"
+                    f"Heartfelt Resolution, Memorable Natural Moral Ending) with ~{target_words // 2} spoken words — 5 scenes with 5-6 expressive conversational dialogue lines per scene (each line 18-24 words in text_roman + Devanagari text_hindi).\n"
                     "Return JSON: {acts: [5 scenes]}"
                 )
                 part2 = await self.llm.complete_json(
-                    system, part2_prompt, job_id=job_id, temperature=0.8, max_tokens=6000
+                    system, part2_prompt, job_id=job_id, temperature=0.8, max_tokens=3200
                 )
                 if part2.get("acts"):
                     story["acts"].extend(part2["acts"])
@@ -168,7 +168,7 @@ class AutonomousWritersRoom:
             )
             try:
                 story = await self.llm.complete_json(
-                    system, user, job_id=job_id, temperature=0.8, max_tokens=6000
+                    system, user, job_id=job_id, temperature=0.8, max_tokens=3200
                 )
                 if not story.get("acts"):
                     raise ValueError("Missing acts in LLM story output.")
