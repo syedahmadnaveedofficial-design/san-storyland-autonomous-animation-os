@@ -50,6 +50,8 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           WORKER_AUTH_SECRET: ${{ secrets.WORKER_AUTH_SECRET }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           pip install modal
           modal secret create san-storyland-secrets --force \
@@ -62,6 +64,8 @@ jobs:
             OPENROUTER_API_KEY="$OPENROUTER_API_KEY" \
             GEMINI_API_KEY="$GEMINI_API_KEY" \
             WORKER_AUTH_SECRET="$WORKER_AUTH_SECRET" \
+            CLOUDFLARE_ACCOUNT_ID="$CLOUDFLARE_ACCOUNT_ID" \
+            CLOUDFLARE_API_TOKEN="$CLOUDFLARE_API_TOKEN" \
             MODAL_MAX_SPEND_USD="0.80" \
             MAX_AUTHORIZED_SPEND_PKR="0" \
             ALLOW_LOCAL_COMPUTE="false"
