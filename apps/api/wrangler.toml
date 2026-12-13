@@ -5,7 +5,7 @@ workers_dev = true
 
 [vars]
 OWNER_EMAIL = "syedahmadnaveed.official@gmail.com"
-WORKER_BASE_URL = "https://san-storyland-storyland-render-worker.hf.space"
+WORKER_BASE_URL = "https://syedahmadnaveed-official--san-storyland-render-worker-v9-791f4c.us-east.modal.run"
 MAX_AUTHORIZED_SPEND_PKR = "0"
 
 [[d1_databases]]
