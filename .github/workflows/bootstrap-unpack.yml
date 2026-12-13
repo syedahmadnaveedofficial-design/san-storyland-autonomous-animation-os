@@ -20,7 +20,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ -f san_storyland_v91_bundle.tar.gz ]; then
-            tar -xzf san_storyland_v91_bundle.tar.gz
+            tar -xzf san_storyland_v91_bundle.tar.gz --exclude='./.github' --exclude='.github'
             rm -f san_storyland_v91_bundle.tar.gz
             find schemas security core engines integrations worker -type d -exec touch {}/__init__.py \;
             git config user.name "SAN Storyland Bot"
