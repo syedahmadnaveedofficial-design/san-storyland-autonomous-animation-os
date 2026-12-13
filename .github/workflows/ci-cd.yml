@@ -29,7 +29,6 @@ jobs:
   deploy-cloudflare-control-plane:
     needs: test-python-engines
     runs-on: ubuntu-latest
-    if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -61,7 +60,6 @@ jobs:
   deploy-huggingface-render-worker:
     needs: test-python-engines
     runs-on: ubuntu-latest
-    if: ${{ secrets.HF_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
