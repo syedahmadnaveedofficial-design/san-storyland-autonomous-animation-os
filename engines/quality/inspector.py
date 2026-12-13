@@ -77,15 +77,27 @@ class IndependentQualityAssurance:
 
     def inspect_keyframes_with_vision(self, mp4_path: Path, duration_sec: float) -> dict[str, Any]:
         """
-        Extracts 2 representative 1080p keyframes and evaluates them using Groq
-        Llama-4-Scout Vision against the strict Autodraft South Asian 2D cartoon rubric.
+        Extracts 2 representative 1080p keyframes and evaluates them using Gemini 2.5 Flash
+        multimodal vision against the strict Autodraft South Asian 2D cartoon rubric.
         """
-        groq_key = get_secret("GROQ_API_KEY")
-        if not groq_key:
-            return {"vision_checked": False, "visual_score": None, "notes": "No vision key configured"}
+        gemini_key = get_secret("GEMINI_API_KEY")
+        if not gemini_key:
+            return {"vision_checked": False, "visual_score": None, "notes": "No GEMINI_API_KEY configured"}
 
         sample_times = [max(0.5, duration_sec * 0.25), max(1.0, duration_sec * 0.65)]
-        image_parts: list[dict[str, Any]] = []
+        parts: list[dict[str, Any]] = [
+            {
+                "text": (
+                    "You are an independent Animation Quality Director inspecting keyframes from a traditional "
+                    "South Asian 2D cartoon (Autodraft style). Score STRICTLY from 0 to 100 on:\n"
+                    "1. background_craft (detailed illustrated South Asian environment vs flat primitive rectangles)\n"
+                    "2. character_craft (sculpted cartoon proportions, expressive eyes/face, South Asian clothing vs primitive stick/circle figures)\n"
+                    "3. style_cohesion (traditional 2D cartoon look, no photorealistic AI artifacts, no floating objects)\n"
+                    "Return ONLY valid JSON: {\"background_craft\": int, \"character_craft\": int, \"style_cohesion\": int, "
+                    "\"overall_visual_score\": int, \"primitive_geometric_detected\": bool, \"critique\": str}"
+                )
+            }
+        ]
         tmp_frames: list[Path] = []
         try:
             for idx, ts in enumerate(sample_times):
@@ -102,38 +114,22 @@ class IndependentQualityAssurance:
                 if png.exists() and png.stat().st_size > 5000:
                     tmp_frames.append(png)
                     b64 = base64.b64encode(png.read_bytes()).decode("ascii")
-                    image_parts.append(
-                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}
-                    )
+                    parts.append({"inline_data": {"mime_type": "image/png", "data": b64}})
 
-            if not image_parts:
+            if len(parts) < 2:
                 return {"vision_checked": False, "visual_score": None, "notes": "Keyframe extraction failed"}
 
-            rubric = (
-                "You are an independent Animation Quality Director inspecting keyframes from a traditional "
-                "South Asian 2D cartoon (Autodraft style). Score STRICTLY from 0 to 100 on:\n"
-                "1. background_craft (detailed illustrated South Asian environment vs flat primitive rectangles)\n"
-                "2. character_craft (sculpted cartoon proportions, expressive eyes/face, South Asian clothing vs primitive stick/circle figures)\n"
-                "3. style_cohesion (traditional 2D cartoon look, no photorealistic AI artifacts, no floating objects)\n"
-                "Return ONLY JSON: {\"background_craft\": int, \"character_craft\": int, \"style_cohesion\": int, "
-                "\"overall_visual_score\": int, \"primitive_geometric_detected\": bool, \"critique\": str}"
-            )
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gemini_key}"
             payload = {
-                "model": "meta-llama/llama-4-scout-17b-16e-instruct",
-                "messages": [{"role": "user", "content": [{"type": "text", "text": rubric}, *image_parts]}],
-                "temperature": 0.2,
-                "max_tokens": 400,
-                "response_format": {"type": "json_object"},
+                "contents": [{"parts": parts}],
+                "generationConfig": {"temperature": 0.2, "maxOutputTokens": 450, "responseMimeType": "application/json"},
             }
             with httpx.Client(timeout=45.0) as client:
-                resp = client.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
-                    json=payload,
-                )
+                resp = client.post(url, json=payload)
                 if resp.status_code != 200:
                     return {"vision_checked": False, "visual_score": None, "notes": f"Vision HTTP {resp.status_code}"}
-                parsed = json.loads(resp.json()["choices"][0]["message"]["content"])
+                txt = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+                parsed = json.loads(txt)
                 parsed["vision_checked"] = True
                 return parsed
         except Exception as exc:
