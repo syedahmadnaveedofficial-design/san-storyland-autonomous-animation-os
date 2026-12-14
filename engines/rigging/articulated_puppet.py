@@ -821,6 +821,7 @@ class ArticulatedPuppetDecomposer:
         never reveal gaps or sharp box edges.
         """
         h, w, _ = clean_rgba.shape
+        lateral_mask = np.broadcast_to(lateral_mask, (h, w))
         top_ext = float(top_cap["ry"]) if top_cap is not None else 0.0
         bot_ext = float(bottom_cap["ry"]) if bottom_cap is not None else 0.0
 
