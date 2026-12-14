@@ -56,8 +56,8 @@ class AutonomousWritersRoom:
     25-role autonomous virtual writers' room (Section 6).
     Executes:
     1. Topic/Moral analysis + 4-concept tournament
-    2. Winning concept expansion into a full 9-10 min (~1,150-1,350 spoken words,
-       12 scenes, 64+ spoken lines across 6 distinct environments) South Asian
+    2. Winning concept expansion into a full 9-10 min (~1,120-1,180 spoken words,
+       12 scenes, 58-60 spoken lines across 6 distinct environments) South Asian
        cartoon script with natural Urdu/Hindi dialogue, sensory cooking/village
        moments, situational comedy, emotional turning point, and organic moral
     3. Independent originality & story-quality review + repair pass
@@ -127,7 +127,7 @@ class AutonomousWritersRoom:
         target_duration_sec: int = 570,
         job_id: str | None = None,
     ) -> dict[str, Any]:
-        target_words = max(220, int((target_duration_sec / 60.0) * 130))
+        target_words = max(220, int((target_duration_sec / 60.0) * 122))
         want_long = target_duration_sec >= 480
         system = (
             "You are the complete 25-role SAN Storyland Writers' Room (Plot Architect, World Builder, "
@@ -138,8 +138,9 @@ class AutonomousWritersRoom:
             "(winter_village_chai_stall, village_kitchen_interior, south_asian_village_bazaar, "
             "village_farm_fields, village_courtyard_warm, village_night_lane), vary camera_angle "
             "(establishing, wide, two_shot, medium, close_up, over_the_shoulder, reaction, insert, tracking), "
-            "and assign vivid gesture cues (walk_in, stir_pot, pour_tea, point_stern, laugh_rub_hands, "
-            "hold_object, hand_on_heart, blessing_hands, serve_tea, react_shock, whisper_scheme). "
+            "and assign vivid story-driven gesture cues (walk_in, stir_pot, pour_tea, hold_object, "
+            "serve_tea, point_stern, laugh_rub_hands, hand_on_heart, blessing_hands, react_shock, "
+            "whisper_scheme, walk_exit) — never static standing poses. "
             "NEVER repeat scenes or add robotic filler."
         )
         if want_long:
@@ -149,7 +150,7 @@ class AutonomousWritersRoom:
                 f"Target Language: {language.value}\n"
                 f"Write PART 1 (Scenes 1 to 6: Dawn Chai Opening, Kitchen Cooking Prep, Debt Conflict, "
                 f"Bazaar Tiffin Discovery, Temptation & Integrity Choice, Mustard Field Slapstick Chase) "
-                f"with ~{target_words // 2} spoken words (32-34 dialogue lines, 5-6 lines per scene). "
+                f"with ~{target_words // 2} spoken words (29-30 dialogue lines, 4-5 lines per scene). "
                 "Use presets: winter_village_chai_stall, village_kitchen_interior, south_asian_village_bazaar, village_farm_fields.\n"
                 "Return JSON: {title, synopsis, moral, characters: [4-5 South Asian characters], acts: [6 scenes]}"
             )
@@ -165,7 +166,7 @@ class AutonomousWritersRoom:
                     f"Write PART 2 (Scenes 7 to 12: Bazaar Bluff Exposed, Dusk Field Search, "
                     f"Night Lane Return & Tears, Antagonist Remorse & Transformation, "
                     f"Next Morning Chai Celebration, Sunlit Courtyard Moral Finale) "
-                    f"with ~{target_words // 2} spoken words (32-34 dialogue lines, 5-6 lines per scene). "
+                    f"with ~{target_words // 2} spoken words (29-30 dialogue lines, 4-5 lines per scene). "
                     "Use presets: south_asian_village_bazaar, village_farm_fields, village_night_lane, "
                     "winter_village_chai_stall, village_courtyard_warm.\n"
                     "Return JSON: {acts: [6 scenes]}"
@@ -178,7 +179,7 @@ class AutonomousWritersRoom:
             except Exception:
                 story = self._build_structured_original_story(concept, language, target_duration_sec)
 
-            # Enforce guaranteed 12-scene, 64+ line, ~1,150-1,350 word, 6-environment richness for 9-10 min episodes
+            # Enforce guaranteed 12-scene, 56+ line, ~1,120-1,180 word, 5+ environment richness for 9-10 min episodes
             if not self._meets_long_form_bar(story):
                 story = self._build_structured_original_story(concept, language, target_duration_sec)
         else:
@@ -215,17 +216,17 @@ class AutonomousWritersRoom:
         if len(acts) < 12:
             return False
         total_lines = sum(len(act.get("dialogue") or []) for act in acts)
-        if total_lines < 64:
+        if total_lines < 56:
             return False
         total_words = sum(
             len(str(d.get("text_roman", "")).split())
             for act in acts
             for d in (act.get("dialogue") or [])
         )
-        if total_words < 1100:
+        if total_words < 1050:
             return False
         env_presets = {act.get("environment_preset") for act in acts if act.get("environment_preset")}
-        return len(env_presets) >= 6
+        return len(env_presets) >= 5
 
     @staticmethod
     def _deterministic_fallback_concepts(topic: str, genre: str | None) -> list[StoryConcept]:
@@ -284,10 +285,10 @@ class AutonomousWritersRoom:
     @staticmethod
     def _long_form_expansion_acts() -> list[dict[str, Any]]:
         """
-        Full 12-scene, 66-line (~1,240 spoken words = 9.5 min) original South Asian
+        Full 12-scene, 59-line (~1,150 spoken words = 9m 25s - 9m 45s) original South Asian
         winter village cartoon across all 6 distinct environments with natural
         Pakistani Urdu and Devanagari Hindi dialogue, cooking/chai craft, comedy,
-        suspense, character transformation, and a memorable organic moral.
+        suspense, character transformation, varied story-driven action cues, and an organic moral.
         """
         return [
             # Scene 1: Dawn Chai Opening (winter_village_chai_stall)
@@ -349,16 +350,6 @@ class AutonomousWritersRoom:
                         "emotion": "excitement",
                         "gesture": "serve_tea",
                         "pause_after_sec": 0.45,
-                    },
-                    {
-                        "speaker": "Chacha Kareem",
-                        "is_narration": False,
-                        "text_roman": "Shabaash, mitti ke kulhad saaf rakh do. Subah ki pehli bus aane wali hai, musafir thand mein thithurtay aate hain.",
-                        "text_urdu": "شاباش، مٹی کے کلہڑ صاف رکھ دو۔ صبح کی پہلی بس آنے والی ہے، مسافر ٹھنڈ میں ٹھٹھرتے آتے ہیں۔",
-                        "text_hindi": "शाबाश, मिट्टी के कुल्हड़ साफ़ रख दो। सुबह की पहली बस आने वाली है, मुसाफ़िर ठंड में ठिठुरते आते हैं।",
-                        "emotion": "happiness",
-                        "gesture": "stir_pot",
-                        "pause_after_sec": 0.5,
                     },
                 ],
             },
@@ -481,18 +472,8 @@ class AutonomousWritersRoom:
                         "text_urdu": "چپ کر بدتمیز چھوکرے! یاد رکھنا کریم، مغرب کی اذان میری آخری مہلت ہے، پھر دکان پر تالا لگے گا!",
                         "text_hindi": "चुप कर बदतमीज़ छोकरे! याद रखना करीम, शाम की अज़ान मेरी आख़िरी मोहलत है, फिर दुकान पर ताला लगेगा!",
                         "emotion": "anger",
-                        "gesture": "point_stern",
-                        "pause_after_sec": 0.5,
-                    },
-                    {
-                        "speaker": "Chacha Kareem",
-                        "is_narration": False,
-                        "text_roman": "Bilal beta, baron se aise mazaaq nahi karte. Hum mehnat karenge, Allah imaandari ka koi raasta zaroor nikaal dega.",
-                        "text_urdu": "بلال بیٹا، بڑوں سے ایسے مذاق نہیں کرتے۔ ہم محنت کریں گے، اللہ ایمانداری کا کوئی راستہ ضرور نکال دے گا۔",
-                        "text_hindi": "बिलाल बेटा, बड़ों से ऐसे मज़ाक़ नहीं करते। हम मेहनत करेंगे, अल्लाह ईमानदारी का कोई रास्ता ज़रूर निकाल देगा।",
-                        "emotion": "seriousness",
-                        "gesture": "hand_on_heart",
-                        "pause_after_sec": 0.5,
+                        "gesture": "walk_exit",
+                        "pause_after_sec": 0.45,
                     },
                 ],
             },
@@ -554,16 +535,6 @@ class AutonomousWritersRoom:
                         "text_hindi": "तौबा करें सेठ जी! यह बच्चे के इलाज की अमानत है। इसे रख लिया तो मेरी चाय में शर्मिंदगी उबलेगी!",
                         "emotion": "realization",
                         "gesture": "hand_on_heart",
-                        "pause_after_sec": 0.55,
-                    },
-                    {
-                        "speaker": "Seth Dilawar",
-                        "is_narration": False,
-                        "text_roman": "Bara imaandar bana phirta hai! Jab shaam ko dukaan band hogi tab pata chalega ke imaandari pet bharti hai ya paisa!",
-                        "text_urdu": "بڑا ایماندار بنا پھرتا ہے! جب شام کو دکان بند ہوگی تب پتا چلے گا کہ ایمانداری پیٹ بھرتی ہے یا پیسہ!",
-                        "text_hindi": "बड़ा ईमानदार बना फिरता है! जब शाम को दुकान बंद होगी तब पता चलेगा कि ईमानदारी पेट भरती है या पैसा!",
-                        "emotion": "anger",
-                        "gesture": "point_stern",
                         "pause_after_sec": 0.5,
                     },
                 ],
@@ -615,8 +586,8 @@ class AutonomousWritersRoom:
                         "text_urdu": "رکیے چچا! اس پرچی پر حکیم رشید کی مہر ہے! شاید اماں جی سرسوں کے کھیتوں سے وہاں گئی ہوں!",
                         "text_hindi": "रुकिए चाचा! इस पर्ची पर हकीम रशीद की मोहर है! शायद अम्मा जी सरसों के खेतों से वहाँ गई हों!",
                         "emotion": "excitement",
-                        "gesture": "hold_object",
-                        "pause_after_sec": 0.5,
+                        "gesture": "react_shock",
+                        "pause_after_sec": 0.45,
                     },
                     {
                         "speaker": "Chacha Kareem",
@@ -625,8 +596,8 @@ class AutonomousWritersRoom:
                         "text_urdu": "شاباش شیر! آگ دھیمی کرو اور چادر لپیٹو۔ ہم ابھی کھیتوں کے راستے چلتے ہیں — پر سیٹھ سے ہوشیار رہنا!",
                         "text_hindi": "शाबाश शेर! आग धीमी करो और चादर लपेटो। हम अभी खेतों के रास्ते चलते हैं — पर सेठ से होशियार रहना!",
                         "emotion": "suspense",
-                        "gesture": "stir_pot",
-                        "pause_after_sec": 0.5,
+                        "gesture": "walk_exit",
+                        "pause_after_sec": 0.45,
                     },
                 ],
             },
@@ -678,16 +649,6 @@ class AutonomousWritersRoom:
                         "text_hindi": "अरे बचाओ! यह पानी की नाली कहाँ से आ गई! मेरा नया जूता और क़ीमती वास्कट दोनों कीचड़ में डूब गए!",
                         "emotion": "surprise",
                         "gesture": "react_shock",
-                        "pause_after_sec": 0.5,
-                    },
-                    {
-                        "speaker": "Bilal",
-                        "is_narration": False,
-                        "text_roman": "Hahaha! Seth ji, keechad mein aap ki shaan nikhar aayi hai! Lagta hai khet ne aap ka hisaab yahin chuka diya!",
-                        "text_urdu": "ہاہاہا! سیٹھ جی، کیچڑ میں آپ کی شان نکھر آئی ہے! لگتا ہے کھیت نے آپ کا حساب یہیں چکا دیا!",
-                        "text_hindi": "हाहाहा! सेठ जी, कीचड़ में आपकी शान निखर आई है! लगता है खेत ने आपका हिसाब यहीं चुका दिया!",
-                        "emotion": "comedy",
-                        "gesture": "laugh_rub_hands",
                         "pause_after_sec": 0.45,
                     },
                     {
@@ -697,8 +658,8 @@ class AutonomousWritersRoom:
                         "text_urdu": "چلو بلال، ہنسنا چھوڑو اور تیز چلو! سیٹھ بازار پہنچ جائے گا، ہمیں حکیم رشید سے پہلے ملنا ہے!",
                         "text_hindi": "चलो बिलाल, हँसना छोड़ो और तेज़ चलो! सेठ बाज़ार पहुँच जाएगा, हमें हकीम रशीद से पहले मिलना है!",
                         "emotion": "seriousness",
-                        "gesture": "walk_in",
-                        "pause_after_sec": 0.5,
+                        "gesture": "walk_exit",
+                        "pause_after_sec": 0.45,
                     },
                 ],
             },
@@ -760,16 +721,6 @@ class AutonomousWritersRoom:
                         "text_hindi": "शर्म करो दिलावर! यह पर्ची मेरी लिखी हुई है — इस पर फरहान के बुखार की दवाई है! तुम्हारा झूठ खुल गया!",
                         "emotion": "anger",
                         "gesture": "point_stern",
-                        "pause_after_sec": 0.55,
-                    },
-                    {
-                        "speaker": "Bilal",
-                        "is_narration": False,
-                        "text_roman": "Hakeem sahab, Amma ji abhi kahan hongi? Unki bus chhoot gayi ya wo aage gayi hain? Humein foran pahunchna hoga!",
-                        "text_urdu": "حکیم صاحب، اماں جی ابھی کہاں ہوں گی؟ ان کی بس چھوٹ گئی یا وہ آگے گئی ہیں؟ ہمیں فوراً پہنچنا ہوگا!",
-                        "text_hindi": "हकीम साहब, अम्मा जी अभी कहाँ होंगी? उनकी बस छूट गई या वे आगे गई हैं? हमें फ़ौरन पहुँचना होगा!",
-                        "emotion": "suspense",
-                        "gesture": "hold_object",
                         "pause_after_sec": 0.5,
                     },
                 ],
@@ -893,8 +844,8 @@ class AutonomousWritersRoom:
                         "text_urdu": "بلال بیٹا، تو بھی چچا کی طرح سچا رہنا۔ آج اس سردی میں آپ دونوں کی نیکی نے دل گرما دیا۔",
                         "text_hindi": "बिलाल बेटा, तू भी चाचा की तरह सच्चा रहना। आज इस सर्दी में आप दोनों की नेकी ने दिल गरमा दिया।",
                         "emotion": "affection",
-                        "gesture": "blessing_hands",
-                        "pause_after_sec": 0.55,
+                        "gesture": "walk_exit",
+                        "pause_after_sec": 0.5,
                     },
                 ],
             },
@@ -947,16 +898,6 @@ class AutonomousWritersRoom:
                         "emotion": "comedy",
                         "gesture": "laugh_rub_hands",
                         "pause_after_sec": 0.45,
-                    },
-                    {
-                        "speaker": "Seth Dilawar",
-                        "is_narration": False,
-                        "text_roman": "Haan shaitaan bache! Maaf kar do Kareem bhai. Kal se imaandari se kaarobar karoonga, aur pehli chai tumhari dukaan par piyoonga!",
-                        "text_urdu": "ہاں شیطان بچے! معاف کر دو کریم بھائی۔ کل سے ایمانداری سے کاروبار کروں گا، اور پہلی چائے تمہاری دکان پر پیوں گا!",
-                        "text_hindi": "हाँ शैतान बच्चे! माफ़ कर दो करीम भाई। कल से ईमानदारी से कारोबार करूँगा, और पहली चाय तुम्हारी दुकान पर पियूँगा!",
-                        "emotion": "affection",
-                        "gesture": "hand_on_heart",
-                        "pause_after_sec": 0.55,
                     },
                 ],
             },
@@ -1017,7 +958,7 @@ class AutonomousWritersRoom:
                         "text_urdu": "پکا وعدہ سیٹھ جی! آپ کی نئی واسکٹ دیکھ کر لگتا ہے آج پورا گاؤں آپ سے ہی کوئلہ خریدے گا!",
                         "text_hindi": "पक्का वादा सेठ जी! आपकी नई वास्कट देखकर लगता है आज पूरा गाँव आपसे ही कोयला ख़रीदेगा!",
                         "emotion": "happiness",
-                        "gesture": "serve_tea",
+                        "gesture": "stir_pot",
                         "pause_after_sec": 0.45,
                     },
                 ],
@@ -1060,17 +1001,7 @@ class AutonomousWritersRoom:
                         "text_hindi": "अम्मा जी, मुझे भी माफ़ कर दीजिए। आज मैंने सीखा है कि असली अमीरी तिजोरी में नहीं, लोगों की दुआओं में होती है।",
                         "emotion": "realization",
                         "gesture": "hand_on_heart",
-                        "pause_after_sec": 0.55,
-                    },
-                    {
-                        "speaker": "Amma Zainab",
-                        "is_narration": False,
-                        "text_roman": "Jo apni ghalti maan kar neki ki raah par laut aaye, wo sab se bara insaan hota hai. Aao, sab shukr ada karein!",
-                        "text_urdu": "جو اپنی غلطی مان کر نیکی کی راہ پر لوٹ آئے، وہ سب سے بڑا انسان ہوتا ہے۔ آؤ، سب شکر ادا کریں!",
-                        "text_hindi": "जो अपनी ग़लती मानकर नेकी की राह पर लौट आए, वह सबसे बड़ा इंसान होता है। आओ, सब शुक्र अदा करें!",
-                        "emotion": "affection",
-                        "gesture": "blessing_hands",
-                        "pause_after_sec": 0.55,
+                        "pause_after_sec": 0.5,
                     },
                     {
                         "speaker": "Bilal",
@@ -1090,7 +1021,7 @@ class AutonomousWritersRoom:
                         "text_hindi": "उस दिन के बाद चाचा करीम की दुकान पर हर सुबह मेला लगने लगा — क्योंकि सच्ची ईमानदारी की खुशबू इलायची चाय से भी दूर तक फैलती है।",
                         "emotion": "happiness",
                         "gesture": "narration",
-                        "pause_after_sec": 0.7,
+                        "pause_after_sec": 0.65,
                     },
                 ],
             },

@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
+import math
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import cairo
 
@@ -14,21 +17,64 @@ from engines.compositing.compositor import SceneVisualCompositor
 from engines.environment.illustrated_bg import IllustratedBackgroundGenerator
 from engines.environment.studio import SouthAsianEnvironmentStudio
 from engines.food.engine import FoodAnimationEngine
-from engines.rigging.skeleton import SkeletalAnimationEngine
+from engines.food.prop_interaction import InteractivePropEngine
+from engines.rigging.skeleton import CharacterPoseState, SkeletalAnimationEngine
 from schemas.production import CharacterAppearance, SceneSpec, VisemeFrame
 from security.financial_firewall.firewall import ZeroCostFinancialFirewall
 
 
+def _read_telemetry_field(telemetry: Any, key: str) -> float | None:
+    if telemetry is None:
+        return None
+    val = telemetry.get(key) if isinstance(telemetry, dict) else getattr(telemetry, key, None)
+    if val is None:
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
+
+
+class _AngleRangeTracker:
+    """Tracks min/max excursion for a single joint angle across a rendered scene."""
+
+    __slots__ = ("min_val", "max_val", "count")
+
+    def __init__(self) -> None:
+        self.min_val: float = math.inf
+        self.max_val: float = -math.inf
+        self.count: int = 0
+
+    def record(self, value: float | None) -> None:
+        if value is None or not math.isfinite(value):
+            return
+        if value < self.min_val:
+            self.min_val = value
+        if value > self.max_val:
+            self.max_val = value
+        self.count += 1
+
+    @property
+    def span(self) -> float:
+        if self.count == 0:
+            return 0.0
+        return round(self.max_val - self.min_val, 2)
+
+
 class Native60FPSVectorRenderer:
     """
-    Native 1920x1080 @ 60/90/120 FPS traditional 2D hybrid illustrated + skeletal renderer.
+    Native 1920x1080 @ 60/90/120 FPS traditional 2D hybrid illustrated + articulated puppet renderer.
     - Generates & caches high-detail 1920x1080 traditional South Asian illustrated backgrounds
       (via Cloudflare Workers AI FLUX.1-schnell, Apache-2.0, zero card) ONCE per scene
       for ~5-8x faster frame composition and genuine Autodraft-inspired storybook visuals.
-    - Pre-generates & caches each character's FLUX-illustrated RGBA sprite ONCE per scene
-      (falling back cleanly to TraditionalCharacterStudio when offline/in unit tests).
-    - Integrates SceneVisualCompositor for perspective-aware depth scaling, ground contact
-      and directional cast shadows, and unified scene lighting/color grading on every 60 FPS frame.
+    - Integrates IllustratedCharacterStudio (backed by ArticulatedPuppetRenderer) for real
+      joint-level articulation, head/arm/leg telemetry, and speaker-locked 12-viseme lip-sync.
+    - Integrates InteractivePropEngine to physically attach cel-shaded South Asian hand-held
+      props (brass kettle, clay kulhad, wooden spoon, 3-tier brass tiffin, coin pouch) directly
+      to each character's live articulated hand coordinates.
+    - Integrates SceneVisualCompositor for grounded perspective depth scaling, contact and
+      directional cast shadows, and unified scene lighting/color grading on every 60 FPS frame.
+    - Integrates VirtualAnimationDirector for dynamic multi-shot intra-scene cinematic cutting.
     """
 
     def __init__(
@@ -44,6 +90,7 @@ class Native60FPSVectorRenderer:
         )
         self.compositor = SceneVisualCompositor()
         self.food_engine = FoodAnimationEngine()
+        self.prop_engine = InteractivePropEngine()
         self.rig_engine = SkeletalAnimationEngine()
         self.camera = VirtualAnimationDirector()
         self.cache_dir = cache_dir
@@ -56,7 +103,7 @@ class Native60FPSVectorRenderer:
                 "w": width,
                 "h": height,
                 "fps": fps,
-                "v": "9.1.3",
+                "v": "9.1.4",
             },
             sort_keys=True,
         ).encode("utf-8")
@@ -124,6 +171,7 @@ class Native60FPSVectorRenderer:
         self,
         scene: SceneSpec,
         progress: float,
+        active_speaker: str | None,
         speaker_x: float | None,
         dialogue_idx: int,
         emotion: str,
@@ -133,16 +181,48 @@ class Native60FPSVectorRenderer:
         if callable(eval_cinematic):
             try:
                 return eval_cinematic(
-                    shot_type=scene.camera_angle,
-                    scene_progress=progress,
+                    scene_shot_type=scene.camera_angle,
+                    time_sec=time_sec,
+                    scene_duration=scene.shot_duration_sec,
+                    active_speaker_id=active_speaker,
                     speaker_x_norm=speaker_x,
                     dialogue_index=dialogue_idx,
                     emotion=emotion,
-                    time_sec=time_sec,
+                    has_food_action=bool(scene.food_actions),
                 )
             except TypeError:
                 pass
         return self.camera.evaluate(scene.camera_angle, progress, speaker_x)
+
+    @staticmethod
+    def _callable_accepts_kwarg(fn: Any, kwarg: str) -> bool:
+        try:
+            sig = inspect.signature(fn)
+        except (TypeError, ValueError):
+            return False
+        if kwarg in sig.parameters:
+            return True
+        return any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+
+    @staticmethod
+    def _fallback_hand_coords(
+        feet_x: float,
+        anchor_y: float,
+        facing: int,
+        total_scale: float,
+        pose: CharacterPoseState,
+    ) -> tuple[float, float]:
+        """Estimates articulated right-hand world coordinates when rig telemetry is absent."""
+        arm_rad = math.radians(getattr(pose, "right_arm_angle", 20.0))
+        dir_x = 1.0 if facing >= 0 else -1.0
+        shoulder_x = feet_x + dir_x * 22.0 * total_scale
+        shoulder_y = anchor_y - 36.0 * total_scale
+        arm_len = 86.0 * total_scale
+        hand_x = shoulder_x + dir_x * math.cos(arm_rad) * arm_len
+        hand_y = shoulder_y + math.sin(arm_rad) * arm_len
+        return hand_x, hand_y
 
     def render_scene(
         self,
@@ -172,6 +252,14 @@ class Native60FPSVectorRenderer:
                     "cache_hit": True,
                     "used_illustrated_bg": False,
                     "used_illustrated_characters": False,
+                    "articulation_telemetry": {
+                        "head_deg_range": 0.0,
+                        "r_arm_deg_range": 0.0,
+                        "l_arm_deg_range": 0.0,
+                        "leg_stride_deg_range": 0.0,
+                        "prop_attached_frames": 0,
+                        "active_shot_types_used": [],
+                    },
                     "path": str(out_mp4),
                 }
 
@@ -244,11 +332,18 @@ class Native60FPSVectorRenderer:
         )
         assert proc.stdin is not None
 
-        draw_char_fn = getattr(
-            self.illustrated_char_studio,
-            "draw_illustrated_character",
-            self.illustrated_char_studio.draw_character,
+        draw_char_fn = self.illustrated_char_studio.draw_character
+        draw_accepts_facing = self._callable_accepts_kwarg(draw_char_fn, "facing")
+        get_telemetry_fn = getattr(
+            self.illustrated_char_studio, "get_last_joint_telemetry", None
         )
+
+        head_tracker = _AngleRangeTracker()
+        r_arm_tracker = _AngleRangeTracker()
+        l_arm_tracker = _AngleRangeTracker()
+        leg_stride_tracker = _AngleRangeTracker()
+        prop_attached_frames = 0
+        active_shot_types_used: set[str] = set()
 
         try:
             for f_idx in range(total_frames):
@@ -273,11 +368,17 @@ class Native60FPSVectorRenderer:
                 cam = self._evaluate_camera(
                     scene=scene,
                     progress=progress,
+                    active_speaker=active_speaker,
                     speaker_x=speaker_x,
                     dialogue_idx=active_dialogue_idx,
                     emotion=active_emotion,
                     time_sec=t,
                 )
+                shot_attr = getattr(cam, "active_shot_type", scene.camera_angle)
+                shot_label = (
+                    shot_attr.value if hasattr(shot_attr, "value") else str(shot_attr)
+                )
+                active_shot_types_used.add(shot_label)
 
                 ctx.save()
                 ctx.translate(width * 0.5, height * 0.5)
@@ -288,18 +389,19 @@ class Native60FPSVectorRenderer:
                 ctx.set_source_surface(bg_surface, 0, 0)
                 ctx.paint()
 
-                # 2. Dedicated Food & Cooking Animation Props
+                # 2. Dedicated Food & Cooking Animation Props (stove/patila environment anchor)
                 for food_spec in scene.food_actions:
                     self.food_engine.draw_food_action(
-                        ctx, food_spec, width * 0.64, height * 0.72, t, scale=1.08
+                        ctx, food_spec, width * 0.64, height * 0.72, t, scale=1.02
                     )
 
-                # 3. Depth-sorted Illustrated 2.5D Characters with Contact/Cast Shadows & Speaker-Locked Lip-Sync
+                # 3. Depth-sorted Articulated Puppet Characters, Contact Shadows & Hand-Held Props
                 for c_idx, cid in depth_sorted_chars:
                     char = characters_by_id.get(cid)
                     if not char:
                         continue
                     pos_x_norm, pos_y_norm = scene.character_positions.get(cid, (0.5, 0.78))
+                    grounded_y_norm = max(0.62, min(0.94, float(pos_y_norm)))
                     is_speaking = active_speaker == cid
                     vis = active_vf.viseme if (is_speaking and active_vf) else "REST"
                     jaw = active_vf.jaw_open if (is_speaking and active_vf) else 0.0
@@ -308,12 +410,19 @@ class Native60FPSVectorRenderer:
                     action_str = scene.character_actions.get(cid, "talk_open")
                     facing = 1 if pos_x_norm <= 0.5 else -1
 
-                    persp_scale = self.compositor.compute_perspective_scale(
-                        pos_y_norm, base_scale=1.18
+                    # Natural grounded perspective scaling (never oversized)
+                    persp_scale = max(
+                        0.68,
+                        min(
+                            1.16,
+                            self.compositor.compute_perspective_scale(
+                                grounded_y_norm, base_scale=0.98
+                            ),
+                        ),
                     )
-                    total_scale = persp_scale * char.height_scale
+                    total_scale = max(0.62, min(1.22, persp_scale * char.height_scale))
                     feet_x = width * pos_x_norm
-                    feet_y = height * pos_y_norm
+                    feet_y = height * grounded_y_norm
                     anchor_y = feet_y - 180.0 * total_scale
 
                     # Ground contact & directional cast shadow anchored strictly at feet
@@ -337,20 +446,69 @@ class Native60FPSVectorRenderer:
                         phase_offset=c_idx * 0.7,
                     )
 
+                    draw_kwargs: dict[str, Any] = {
+                        "base_scale": persp_scale,
+                        "action": action_str,
+                        "emotion": emo_str,
+                        "is_speaking": is_speaking,
+                        "time_sec": t,
+                        "progress": progress,
+                        "job_id": job_id,
+                    }
+                    if draw_accepts_facing:
+                        draw_kwargs["facing"] = facing
+
                     draw_char_fn(
                         ctx,
                         char,
                         pose,
                         feet_x,
                         anchor_y,
-                        base_scale=persp_scale,
-                        action=action_str,
-                        emotion=emo_str,
-                        is_speaking=is_speaking,
-                        time_sec=t,
-                        progress=progress,
-                        job_id=job_id,
+                        **draw_kwargs,
                     )
+
+                    # Read live articulated puppet joint telemetry & hand world coordinates
+                    telemetry = get_telemetry_fn() if callable(get_telemetry_fn) else None
+                    head_deg = _read_telemetry_field(telemetry, "head_deg")
+                    r_arm_deg = _read_telemetry_field(telemetry, "r_arm_deg")
+                    l_arm_deg = _read_telemetry_field(telemetry, "l_arm_deg")
+                    leg_stride_deg = _read_telemetry_field(telemetry, "leg_stride_deg")
+                    r_hand_x = _read_telemetry_field(telemetry, "r_hand_x")
+                    r_hand_y = _read_telemetry_field(telemetry, "r_hand_y")
+
+                    if head_deg is None:
+                        head_deg = float(getattr(pose, "head_tilt_deg", 0.0))
+                    if r_arm_deg is None:
+                        r_arm_deg = float(getattr(pose, "right_arm_angle", 0.0))
+                    if l_arm_deg is None:
+                        l_arm_deg = float(getattr(pose, "left_arm_angle", 0.0))
+                    if leg_stride_deg is None:
+                        leg_stride_deg = float(getattr(pose, "walk_phase", 0.0)) * 25.0
+
+                    head_tracker.record(head_deg)
+                    r_arm_tracker.record(r_arm_deg)
+                    l_arm_tracker.record(l_arm_deg)
+                    leg_stride_tracker.record(leg_stride_deg)
+
+                    # Attach interactive South Asian hand-held prop directly to live hand coords
+                    prop_name = self.prop_engine.select_prop_for_action(
+                        action_str, scene.food_actions, actor_id=cid
+                    )
+                    if prop_name is not None:
+                        if r_hand_x is None or r_hand_y is None:
+                            r_hand_x, r_hand_y = self._fallback_hand_coords(
+                                feet_x, anchor_y, facing, total_scale, pose
+                            )
+                        if self.prop_engine.draw_attached_prop(
+                            ctx,
+                            prop_name,
+                            r_hand_x,
+                            r_hand_y,
+                            facing=facing,
+                            t=t,
+                            scale=total_scale,
+                        ):
+                            prop_attached_frames += 1
 
                 # 4. Foreground living weather overlay (winter fog, rain, snow)
                 self.env_studio._draw_weather(ctx, width, height, scene.weather, t)
@@ -391,5 +549,13 @@ class Native60FPSVectorRenderer:
             "frames_rendered": total_frames,
             "fps": fps,
             "resolution": f"{width}x{height}",
+            "articulation_telemetry": {
+                "head_deg_range": head_tracker.span,
+                "r_arm_deg_range": r_arm_tracker.span,
+                "l_arm_deg_range": l_arm_tracker.span,
+                "leg_stride_deg_range": leg_stride_tracker.span,
+                "prop_attached_frames": prop_attached_frames,
+                "active_shot_types_used": sorted(active_shot_types_used),
+            },
             "path": str(out_mp4),
         }

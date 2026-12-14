@@ -18,12 +18,16 @@ from security.secret_management.redactor import get_secret, redact_secrets
 
 class IndependentQualityAssurance:
     """
-    Independent 3-dimension Quality Assurance Department (Section 11, 17, 21 & Workstreams 12, 14).
-    - Objective ffprobe checks (1920x1080, native >= 60 FPS, H.264/AAC, 48kHz stereo, runtime gate).
-    - Real encoded audio EBU R128 integrated loudness (LUFS) & True Peak (dBTP) vs Sample Peak (dBFS).
-    - Objective temporal motion verification across 4 spaced frames (rejects static slideshows).
-    - Evidence-based Vision-Language Model inspection on extracted 1080p keyframes using dynamic
-      Gemini Flash (with bounded 2-attempt / 3s backoff retry) and OpenRouter :free Vision fallback.
+    Independent 3-dimension Quality Assurance Department (Section 11, 17, 21 & Workstreams I, J, K, L).
+    - Objective ffprobe checks (1920x1080, native >= 60 FPS, H.264/AAC, 48kHz stereo, 9-10 min runtime gate).
+    - Real encoded audio EBU R128 integrated loudness (LUFS) & strict True Peak <= -1.0 dBTP check.
+    - Objective temporal motion verification across 4 spaced frames (rejects static slideshows) plus
+      per-scene joint articulation & shot-diversity telemetry audit.
+    - Evidence-based Vision-Language Model inspection on extracted keyframes with 3-provider resilient
+      multimodal fallback:
+      1. Dynamic Gemini Flash (GET /v1beta/models, 2 attempts with 4s backoff)
+      2. Dynamic Groq Vision (GET /openai/v1/models picking active vision / llama-4 multimodal model)
+      3. OpenRouter explicit :free Vision models (never routing through text-only openrouter/free)
     - Section 17 Rule: NEVER converts an unavailable vision check into a silent pass.
     """
 
@@ -31,11 +35,18 @@ class IndependentQualityAssurance:
     MIN_HEIGHT = 1080
     MIN_FPS = 59.5
     MIN_TEMPORAL_MOTION_DIFF = 1.5
+    MAX_TRUE_PEAK_DBTP = -1.0
     FULL_LENGTH_TARGET_THRESHOLD_SEC = 540.0
-    FULL_LENGTH_MIN_ACTUAL_SEC = 510.0
+    FULL_LENGTH_MIN_ACTUAL_SEC = 520.0
+    FULL_LENGTH_MAX_ACTUAL_SEC = 620.0
 
     VISION_RETRY_ATTEMPTS = 2
-    VISION_RETRY_BACKOFF_SEC = 3.0
+    VISION_RETRY_BACKOFF_SEC = 4.0
+    OPENROUTER_VISION_FREE_MODELS = (
+        "qwen/qwen2.5-vl-72b-instruct:free",
+        "google/gemma-3-27b-it:free",
+        "meta-llama/llama-3.2-11b-vision-instruct:free",
+    )
 
     def probe_video(self, mp4_path: Path) -> dict[str, Any]:
         cmd = [
@@ -296,64 +307,206 @@ class IndependentQualityAssurance:
 
         return None, last_err, last_status
 
+    @staticmethod
+    def _extract_chat_content(data: dict[str, Any]) -> str:
+        choices = data.get("choices") or []
+        if not choices or not isinstance(choices[0], dict):
+            return ""
+        msg = choices[0].get("message") or {}
+        content = msg.get("content", "")
+        if isinstance(content, list):
+            return "".join(
+                str(part.get("text", ""))
+                for part in content
+                if isinstance(part, dict) and part.get("type") in (None, "text", "output_text")
+            )
+        return str(content or "")
+
+    @staticmethod
+    def _discover_groq_vision_models(client: httpx.Client, groq_key: str) -> list[str]:
+        """
+        Dynamically discovers active Groq multimodal vision / Llama-4 models via
+        GET https://api.groq.com/openai/v1/models.
+        """
+        fallback = [
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            "meta-llama/llama-4-maverick-17b-128e-instruct",
+        ]
+        try:
+            resp = client.get(
+                "https://api.groq.com/openai/v1/models",
+                headers={"Authorization": f"Bearer {groq_key}"},
+                timeout=15.0,
+            )
+            if resp.status_code != 200:
+                return fallback
+            models = resp.json().get("data", []) or []
+            candidates: list[str] = []
+            for m in models:
+                if not isinstance(m, dict):
+                    continue
+                if m.get("active") is False:
+                    continue
+                mid = str(m.get("id", "")).strip()
+                lower = mid.lower()
+                if not mid:
+                    continue
+                if not ("vision" in lower or "llama-4" in lower):
+                    continue
+                if any(bad in lower for bad in ("whisper", "guard", "tts", "playai", "distil", "embed")):
+                    continue
+                candidates.append(mid)
+
+            if not candidates:
+                return fallback
+
+            def _rank(mid: str) -> tuple[int, int, str]:
+                lower = mid.lower()
+                llama4_score = 3 if "llama-4-scout" in lower else (2 if "llama-4" in lower else 1)
+                vision_score = 1 if "vision" in lower else 0
+                return (llama4_score, vision_score, mid)
+
+            candidates.sort(key=_rank, reverse=True)
+            return candidates[:3]
+        except Exception:
+            return fallback
+
+    def _call_groq_vision(
+        self,
+        groq_key: str,
+        rubric: str,
+        b64_images: list[str],
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """Fallback #2: Dynamic Groq Vision multimodal inspection (llama-4 / vision models)."""
+        image_parts = [
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}
+            for b64 in b64_images
+        ]
+        errors: list[str] = []
+        try:
+            with httpx.Client(timeout=45.0) as client:
+                models = self._discover_groq_vision_models(client, groq_key)
+                for model_id in models:
+                    payload = {
+                        "model": model_id,
+                        "messages": [
+                            {"role": "user", "content": [{"type": "text", "text": rubric}, *image_parts]}
+                        ],
+                        "temperature": 0.2,
+                        "max_tokens": 450,
+                    }
+                    try:
+                        resp = client.post(
+                            "https://api.groq.com/openai/v1/chat/completions",
+                            headers={
+                                "Authorization": f"Bearer {groq_key}",
+                                "Content-Type": "application/json",
+                            },
+                            json=payload,
+                        )
+                        if resp.status_code != 200:
+                            errors.append(f"Groq({model_id}) HTTP {resp.status_code}")
+                            continue
+                        text_out = self._extract_chat_content(resp.json()).strip()
+                        if not text_out:
+                            errors.append(f"Groq({model_id}) empty response")
+                            continue
+                        parsed = self._extract_json_object(text_out)
+                        if parsed.get("overall_visual_score") is None:
+                            errors.append(f"Groq({model_id}) missing overall_visual_score")
+                            continue
+                        parsed["vision_checked"] = True
+                        parsed["provider"] = "groq"
+                        parsed["model"] = model_id
+                        return parsed, None
+                    except Exception as exc:
+                        errors.append(f"Groq({model_id}) error: {redact_secrets(str(exc))[:100]}")
+                        continue
+        except Exception as exc:
+            errors.append(f"Groq error: {redact_secrets(str(exc))[:120]}")
+
+        return None, "; ".join(errors) or "Groq Vision unavailable"
+
     def _call_openrouter_vision(
         self,
         openrouter_key: str,
         rubric: str,
         b64_images: list[str],
     ) -> tuple[dict[str, Any] | None, str | None]:
-        """Fallback Vision QA using OpenRouter :free router with base64 PNG data URIs."""
+        """
+        Fallback #3: OpenRouter explicit :free Vision models in priority order.
+        Never uses `openrouter/free` because it can route to text-only models and
+        return empty/non-vision JSON.
+        """
         image_parts = [
             {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}
             for b64 in b64_images
         ]
-        payload = {
-            "model": "openrouter/free",
-            "messages": [
-                {"role": "user", "content": [{"type": "text", "text": rubric}, *image_parts]}
-            ],
-            "temperature": 0.2,
-            "max_tokens": 450,
-        }
+        errors: list[str] = []
         try:
             with httpx.Client(timeout=50.0) as client:
-                resp = client.post(
-                    "https://openrouter.ai/api/v1/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {openrouter_key}",
-                        "Content-Type": "application/json",
-                        "HTTP-Referer": "https://san-storyland.local",
-                        "X-Title": "SAN Storyland QA",
-                    },
-                    json=payload,
-                )
-                if resp.status_code != 200:
-                    return None, f"OpenRouter HTTP {resp.status_code}"
-                content = resp.json()["choices"][0]["message"]["content"]
-                parsed = self._extract_json_object(str(content))
-                parsed["vision_checked"] = True
-                parsed["provider"] = "openrouter"
-                parsed["model"] = "openrouter/free"
-                return parsed, None
+                for model_id in self.OPENROUTER_VISION_FREE_MODELS:
+                    payload = {
+                        "model": model_id,
+                        "messages": [
+                            {"role": "user", "content": [{"type": "text", "text": rubric}, *image_parts]}
+                        ],
+                        "temperature": 0.2,
+                        "max_tokens": 450,
+                    }
+                    try:
+                        resp = client.post(
+                            "https://openrouter.ai/api/v1/chat/completions",
+                            headers={
+                                "Authorization": f"Bearer {openrouter_key}",
+                                "Content-Type": "application/json",
+                                "HTTP-Referer": "https://san-storyland.local",
+                                "X-Title": "SAN Storyland QA",
+                            },
+                            json=payload,
+                        )
+                        if resp.status_code != 200:
+                            errors.append(f"OpenRouter({model_id}) HTTP {resp.status_code}")
+                            continue
+                        text_out = self._extract_chat_content(resp.json()).strip()
+                        if not text_out:
+                            errors.append(f"OpenRouter({model_id}) empty response")
+                            continue
+                        parsed = self._extract_json_object(text_out)
+                        if parsed.get("overall_visual_score") is None:
+                            errors.append(f"OpenRouter({model_id}) missing overall_visual_score")
+                            continue
+                        parsed["vision_checked"] = True
+                        parsed["provider"] = "openrouter"
+                        parsed["model"] = model_id
+                        return parsed, None
+                    except Exception as exc:
+                        errors.append(f"OpenRouter({model_id}) error: {redact_secrets(str(exc))[:100]}")
+                        continue
         except Exception as exc:
-            return None, f"OpenRouter error: {redact_secrets(str(exc))[:140]}"
+            errors.append(f"OpenRouter error: {redact_secrets(str(exc))[:120]}")
+
+        return None, "; ".join(errors) or "OpenRouter Vision unavailable"
 
     def inspect_keyframes_with_vision(self, mp4_path: Path, duration_sec: float) -> dict[str, Any]:
         """
-        Extracts 2 representative 1080p keyframes and evaluates them against the
-        Autodraft South Asian 2D cartoon rubric using dynamic Gemini Flash (bounded
-        2-attempt / 3s backoff retry) with OpenRouter :free Vision fallback on 503/429
-        or unavailability.
+        Extracts 2 representative keyframes and evaluates them against the
+        Autodraft South Asian 2D cartoon rubric using 3-provider resilient
+        multimodal fallback:
+        1. Dynamic Gemini Flash (2 attempts, 4s backoff)
+        2. Dynamic Groq Vision (llama-4 / vision models)
+        3. Explicit OpenRouter :free Vision models
         """
         gemini_key = get_secret("GEMINI_API_KEY")
+        groq_key = get_secret("GROQ_API_KEY")
         openrouter_key = get_secret("OPENROUTER_API_KEY")
-        if not gemini_key and not openrouter_key:
+        if not gemini_key and not groq_key and not openrouter_key:
             return {
                 "vision_checked": False,
                 "vision_gate_status": "UNVERIFIED",
                 "visual_score": None,
                 "overall_visual_score": None,
-                "notes": "No vision key configured (GEMINI_API_KEY / OPENROUTER_API_KEY missing)",
+                "notes": "No vision key configured (GEMINI_API_KEY / GROQ_API_KEY / OPENROUTER_API_KEY missing)",
             }
 
         sample_times = [max(0.5, duration_sec * 0.25), max(1.0, duration_sec * 0.65)]
@@ -402,6 +555,13 @@ class IndependentQualityAssurance:
                 if err:
                     errors.append(err)
 
+            if groq_key:
+                parsed, err = self._call_groq_vision(groq_key, rubric, b64_images)
+                if parsed is not None:
+                    return parsed
+                if err:
+                    errors.append(err)
+
             if openrouter_key:
                 parsed, err = self._call_openrouter_vision(openrouter_key, rubric, b64_images)
                 if parsed is not None:
@@ -428,6 +588,102 @@ class IndependentQualityAssurance:
             for p in tmp_frames:
                 p.unlink(missing_ok=True)
 
+    @staticmethod
+    def aggregate_articulation_audit(
+        render_stats: list[dict[str, Any]] | None,
+    ) -> dict[str, Any]:
+        """
+        Workstream J: Aggregates real per-scene joint articulation & shot-diversity
+        telemetry across all rendered scenes so QA proves genuine limb/head articulation,
+        prop attachment, illustrated asset usage, and multi-shot variety rather than
+        relying solely on inter-frame pixel diff.
+        """
+        stats_list = [st for st in (render_stats or []) if isinstance(st, dict)]
+        max_head_deg_range = 0.0
+        max_r_arm_deg_range = 0.0
+        max_l_arm_deg_range = 0.0
+        total_prop_attached_frames = 0
+        shot_types_set: set[str] = set()
+        illustrated_bg_scenes = 0
+        illustrated_char_scenes = 0
+        telemetry_scenes = 0
+
+        for st in stats_list:
+            if st.get("used_illustrated_bg"):
+                illustrated_bg_scenes += 1
+            if st.get("used_illustrated_characters"):
+                illustrated_char_scenes += 1
+
+            tel = st.get("articulation_telemetry")
+            if isinstance(tel, dict) and tel:
+                telemetry_scenes += 1
+            else:
+                tel = {}
+
+            head_r = tel.get("head_deg_range", tel.get("max_head_deg_range", st.get("head_deg_range", 0.0)))
+            r_arm_r = tel.get("r_arm_deg_range", tel.get("max_r_arm_deg_range", st.get("r_arm_deg_range", 0.0)))
+            l_arm_r = tel.get("l_arm_deg_range", tel.get("max_l_arm_deg_range", st.get("l_arm_deg_range", 0.0)))
+            prop_frames = tel.get(
+                "prop_attached_frames",
+                tel.get("total_prop_attached_frames", st.get("prop_attached_frames", 0)),
+            )
+
+            try:
+                max_head_deg_range = max(max_head_deg_range, float(head_r or 0.0))
+            except (TypeError, ValueError):
+                pass
+            try:
+                max_r_arm_deg_range = max(max_r_arm_deg_range, float(r_arm_r or 0.0))
+            except (TypeError, ValueError):
+                pass
+            try:
+                max_l_arm_deg_range = max(max_l_arm_deg_range, float(l_arm_r or 0.0))
+            except (TypeError, ValueError):
+                pass
+            try:
+                total_prop_attached_frames += int(prop_frames or 0)
+            except (TypeError, ValueError):
+                pass
+
+            raw_shots = (
+                tel.get("active_shot_types_used")
+                or tel.get("distinct_shot_types")
+                or tel.get("shot_types")
+                or st.get("active_shot_types_used")
+                or st.get("distinct_shot_types")
+                or st.get("shot_types")
+            )
+            if isinstance(raw_shots, (list, tuple, set)):
+                for s in raw_shots:
+                    if s:
+                        shot_types_set.add(str(s))
+            elif isinstance(raw_shots, str) and raw_shots.strip():
+                shot_types_set.add(raw_shots.strip())
+
+            single_shot = tel.get("shot_type") or st.get("shot_type") or st.get("camera_angle")
+            if isinstance(single_shot, str) and single_shot.strip():
+                shot_types_set.add(single_shot.strip())
+
+        distinct_shot_types = sorted(shot_types_set)
+        return {
+            "telemetry_available": telemetry_scenes > 0,
+            "scenes_audited": len(stats_list),
+            "telemetry_scenes": telemetry_scenes,
+            "max_head_deg_range": round(max_head_deg_range, 2),
+            "max_r_arm_deg_range": round(max_r_arm_deg_range, 2),
+            "max_l_arm_deg_range": round(max_l_arm_deg_range, 2),
+            "total_prop_attached_frames": total_prop_attached_frames,
+            "distinct_shot_types": distinct_shot_types,
+            "shot_diversity_count": len(distinct_shot_types),
+            "illustrated_bg_scenes": illustrated_bg_scenes,
+            "illustrated_char_scenes": illustrated_char_scenes,
+            "articulation_verified": (
+                max_head_deg_range > 0.0
+                or max_r_arm_deg_range > 0.0
+                or max_l_arm_deg_range > 0.0
+            ),
+        }
+
     def inspect_final_production(
         self,
         job_id: str,
@@ -438,11 +694,13 @@ class IndependentQualityAssurance:
         firewall_summary: dict[str, Any],
         run_vision_qa: bool = True,
         target_duration_sec: int | float | None = None,
+        render_stats: list[dict[str, Any]] | None = None,
     ) -> QualityReport:
         defects: list[QualityDefect] = []
         probe = self.probe_video(final_mp4)
         loudness = self.measure_encoded_loudness(final_mp4)
         temporal_motion = self.measure_temporal_motion(final_mp4, probe["duration_sec"])
+        articulation_audit = self.aggregate_articulation_audit(render_stats)
 
         tech_ok = True
         if probe["width"] < self.MIN_WIDTH or probe["height"] < self.MIN_HEIGHT:
@@ -494,30 +752,43 @@ class IndependentQualityAssurance:
                 )
             )
 
-        # Full-length production runtime check (target >= 540s must deliver >= 510s)
+        # Full-length production 9-10 minute runtime bounds (target >= 540s must be within 520s..620s)
         effective_target_sec = (
             float(target_duration_sec)
             if target_duration_sec is not None
             else float(screenplay.estimated_duration_sec)
         )
-        if (
-            effective_target_sec >= self.FULL_LENGTH_TARGET_THRESHOLD_SEC
-            and probe["duration_sec"] < self.FULL_LENGTH_MIN_ACTUAL_SEC
-        ):
-            tech_ok = False
-            defects.append(
-                QualityDefect(
-                    defect_id=f"def_{uuid.uuid4().hex[:6]}",
-                    dimension="technical",
-                    severity="critical",
-                    target_component="renderer",
-                    description=(
-                        f"Full-length production duration {probe['duration_sec']}s < "
-                        f"{self.FULL_LENGTH_MIN_ACTUAL_SEC:.0f}s (target {effective_target_sec:.0f}s)."
-                    ),
-                    remediation_hint="Expand scene durations and dialogue pacing to achieve full-length runtime (>= 510s).",
+        if effective_target_sec >= self.FULL_LENGTH_TARGET_THRESHOLD_SEC:
+            if probe["duration_sec"] < self.FULL_LENGTH_MIN_ACTUAL_SEC:
+                tech_ok = False
+                defects.append(
+                    QualityDefect(
+                        defect_id=f"def_{uuid.uuid4().hex[:6]}",
+                        dimension="technical",
+                        severity="critical",
+                        target_component="renderer",
+                        description=(
+                            f"Full-length production duration {probe['duration_sec']}s < "
+                            f"{self.FULL_LENGTH_MIN_ACTUAL_SEC:.0f}s (target {effective_target_sec:.0f}s)."
+                        ),
+                        remediation_hint="Expand scene durations and dialogue pacing to achieve 9-10 minute runtime (520s-620s).",
+                    )
                 )
-            )
+            elif probe["duration_sec"] > self.FULL_LENGTH_MAX_ACTUAL_SEC:
+                tech_ok = False
+                defects.append(
+                    QualityDefect(
+                        defect_id=f"def_{uuid.uuid4().hex[:6]}",
+                        dimension="technical",
+                        severity="critical",
+                        target_component="renderer",
+                        description=(
+                            f"Full-length production duration {probe['duration_sec']}s > "
+                            f"{self.FULL_LENGTH_MAX_ACTUAL_SEC:.0f}s upper bound (target {effective_target_sec:.0f}s)."
+                        ),
+                        remediation_hint="Tighten scene durations and dialogue pauses to stay within 9-10 minute runtime (520s-620s).",
+                    )
+                )
 
         # Storytelling Dimension
         orig_score = float(originality_report.get("originality_score", 0.0))
@@ -562,7 +833,7 @@ class IndependentQualityAssurance:
                         "Vision QA unavailable — visual gate UNVERIFIED "
                         f"({vision_res.get('notes', 'vision provider unavailable')})."
                     ),
-                    remediation_hint="Verify GEMINI_API_KEY or OPENROUTER_API_KEY and re-run visual inspection.",
+                    remediation_hint="Verify GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY and re-run visual inspection.",
                 )
             )
         else:
@@ -588,23 +859,23 @@ class IndependentQualityAssurance:
                 )
             )
 
-        # Voice & Audio Dimension
+        # Voice & Audio Dimension (Strict True Peak <= -1.0 dBTP ceiling)
         neural_count = sum(1 for v in voice_metadata if v.get("neural_verified"))
         all_neural = len(voice_metadata) > 0 and neural_count == len(voice_metadata)
         lufs = loudness.get("integrated_lufs")
         true_peak = loudness.get("true_peak_dbtp")
         lufs_ok = lufs is None or (-18.0 <= lufs <= -11.0)
-        tp_ok = true_peak is None or (true_peak <= -0.5)
+        tp_ok = true_peak is None or (true_peak <= self.MAX_TRUE_PEAK_DBTP)
         voice_score = 90.0 if (all_neural and probe["audio_sample_rate"] == 48000 and lufs_ok and tp_ok) else 55.0
 
-        if true_peak is not None and true_peak > 0.0:
+        if true_peak is not None and true_peak > self.MAX_TRUE_PEAK_DBTP:
             defects.append(
                 QualityDefect(
                     defect_id=f"def_{uuid.uuid4().hex[:6]}",
                     dimension="voice_audio",
                     severity="major",
                     target_component="audio_mastering",
-                    description=f"Audio True Peak clipping detected: {true_peak:.2f} dBTP > 0.0 dBTP.",
+                    description=f"True peak {true_peak:.2f} dBTP exceeds mandatory -1.0 dBTP ceiling",
                     remediation_hint="Apply true-peak limiter (-1.0 dBTP ceiling) during EBU R128 mastering.",
                 )
             )
@@ -645,6 +916,7 @@ class IndependentQualityAssurance:
                 "ffprobe": probe,
                 "encoded_loudness": loudness,
                 "temporal_motion": temporal_motion,
+                "articulation_audit": articulation_audit,
                 "vision_qa": vision_res,
                 "vision_gate_status": vision_gate_status,
                 "neural_voice_lines": neural_count,

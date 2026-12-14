@@ -9,14 +9,22 @@ from pathlib import Path
 import cairo
 import numpy as np
 import pytest
+from PIL import Image, ImageDraw
 
 from core.memory.creative_memory import CreativeMemoryStore
 from core.orchestrator.pipeline import AutonomousProductionPipeline
 from core.orchestrator.state_machine import ProductionJobRecord, ProductionStateMachine
+from engines.audio.mastering import AudioMasteringEngine
+from engines.characters.illustrated_character import IllustratedCharacterStudio
 from engines.compositing.compositor import SceneVisualCompositor
+from engines.food.prop_interaction import InteractivePropEngine
 from engines.lipsync.aligner import UrduHindiLipSyncEngine
 from engines.originality.inspector import OriginalityInspector
 from engines.quality.inspector import IndependentQualityAssurance
+from engines.rigging.articulated_puppet import (
+    ArticulatedPuppetDecomposer,
+    ArticulatedPuppetRenderer,
+)
 from engines.rigging.skeleton import SkeletalAnimationEngine, solve_two_bone_ik
 from engines.storytelling.writers_room import (
     REQUIRED_LONG_FORM_ENVIRONMENTS,
@@ -450,3 +458,154 @@ async def test_native_1080p60_pipeline_end_to_end_ci():
     assert qa["metrics"]["ffprobe"]["fps"] >= 59.5
     assert qa["metrics"]["ffprobe"]["audio_sample_rate"] == 48000
     assert qa["metrics"]["ffprobe"]["audio_channels"] == 2
+
+
+def test_articulated_puppet_decomposition_and_joint_angles():
+    # 1. Create a synthetic RGBA character image on a pure white studio background
+    img = Image.new("RGBA", (300, 480), (255, 255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    ink = (40, 26, 18, 255)
+    skin = (214, 158, 118, 255)
+    kurta = (48, 112, 168, 255)
+    shalwar = (224, 212, 184, 255)
+
+    # Head (top 6%..25%)
+    draw.ellipse((110, 32, 190, 116), fill=skin, outline=ink, width=4)
+    # Torso (24%..60%)
+    draw.rounded_rectangle((96, 116, 204, 286), radius=18, fill=kurta, outline=ink, width=4)
+    # Left & right arms (24%..56%)
+    draw.rounded_rectangle((46, 122, 98, 266), radius=14, fill=kurta, outline=ink, width=4)
+    draw.rounded_rectangle((202, 122, 254, 266), radius=14, fill=kurta, outline=ink, width=4)
+    # Left & right legs (56%..96%)
+    draw.rounded_rectangle((96, 272, 146, 460), radius=12, fill=shalwar, outline=ink, width=4)
+    draw.rounded_rectangle((154, 272, 204, 460), radius=12, fill=shalwar, outline=ink, width=4)
+
+    extracted = IllustratedCharacterStudio.extract_transparent_rgba(img)
+    assert extracted is not None
+
+    decomposer = ArticulatedPuppetDecomposer()
+    parts = decomposer.decompose_rgba_image(extracted)
+    assert parts.width > 0 and parts.height > 0
+    assert set(parts.pivots.keys()) == {"head", "torso", "left_arm", "right_arm", "left_leg", "right_leg"}
+
+    rig = SkeletalAnimationEngine()
+    puppet_renderer = ArticulatedPuppetRenderer()
+
+    # 2. Render two distinct poses: stir_pot (speaking) vs walk_in (locomotion)
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 640, 480)
+    ctx = cairo.Context(surf)
+
+    stir_pose = rig.evaluate_pose(1.1, "stir_pot", "happiness", True, "AA", 0.72)
+    stir_tel = puppet_renderer.draw_articulated_puppet(
+        ctx,
+        parts,
+        stir_pose,
+        anchor_x=320.0,
+        anchor_y=220.0,
+        scale=0.8,
+        action="stir_pot",
+        emotion="happiness",
+        is_speaking=True,
+        time_sec=1.1,
+        facing=1,
+        progress=0.35,
+    )
+
+    walk_pose = rig.evaluate_pose(0.45, "walk_in", "neutral", False, "REST", 0.0)
+    walk_tel = puppet_renderer.draw_articulated_puppet(
+        ctx,
+        parts,
+        walk_pose,
+        anchor_x=320.0,
+        anchor_y=220.0,
+        scale=0.8,
+        action="walk_in",
+        emotion="neutral",
+        is_speaking=False,
+        time_sec=0.45,
+        facing=1,
+        progress=0.65,
+    )
+    surf.flush()
+
+    assert abs(stir_tel["r_arm_deg"]) > 0.0
+    assert abs(stir_tel["head_deg"]) > 0.0
+    assert walk_tel["leg_stride_deg"] > 0.0
+    assert walk_tel["leg_stride_deg"] > stir_tel["leg_stride_deg"]
+    assert stir_tel["r_arm_deg"] != walk_tel["r_arm_deg"]
+
+    for tel in (stir_tel, walk_tel):
+        rx, ry = tel["r_hand_world"]
+        assert math.isfinite(rx) and math.isfinite(ry)
+        assert 0.0 < rx < 640.0 and 0.0 < ry < 480.0
+
+    assert any(b != 0 for b in surf.get_data())
+
+
+def test_interactive_prop_selection_and_drawing():
+    engine = InteractivePropEngine()
+
+    expected_mapping = {
+        "pour_tea": "brass_kettle",
+        "stir_pot": "wooden_spoon",
+        "hold_object": "brass_tiffin",
+        "serve_tea": "clay_kulhad",
+    }
+
+    for action, expected_prop in expected_mapping.items():
+        selected = engine.select_prop_for_action(action)
+        assert selected == expected_prop
+
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 320, 320)
+        ctx = cairo.Context(surf)
+        before = bytes(surf.get_data())
+
+        drawn = engine.draw_attached_prop(
+            ctx,
+            selected,
+            hand_x=160.0,
+            hand_y=160.0,
+            facing=1,
+            t=0.75,
+            scale=0.95,
+        )
+        surf.flush()
+        after = bytes(surf.get_data())
+        assert drawn is True
+        assert after != before
+
+
+def test_true_peak_dbtp_strict_ceiling_enforced(tmp_path: Path):
+    sr = AudioMasteringEngine.SAMPLE_RATE
+    dur_sec = 2.4
+    t = np.arange(int(sr * dur_sec), dtype=np.float32) / float(sr)
+    # Synthesize a hot near-0 dBFS dialogue waveform to stress-test true-peak limiting
+    hot_voice = (
+        0.92 * np.sin(2.0 * np.pi * 440.0 * t)
+        + 0.25 * np.sin(2.0 * np.pi * 1320.0 * t)
+    )
+    hot_voice = np.clip(hot_voice, -0.99, 0.99)
+    pcm = (hot_voice * 32767.0).astype(np.int16)
+    stereo = np.column_stack([pcm, pcm]).ravel()
+
+    dialogue_wav = tmp_path / "hot_dialogue.wav"
+    with wave.open(str(dialogue_wav), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(stereo.tobytes())
+
+    master_wav = tmp_path / "mastered_scene.wav"
+    mastering = AudioMasteringEngine()
+    mastering.mix_and_master_scene(
+        dialogue_wavs=[(dialogue_wav, 0.2)],
+        total_duration_sec=3.0,
+        music_mood="warm_village_flute",
+        out_master_wav=master_wav,
+    )
+    assert master_wav.exists() and master_wav.stat().st_size > 10_000
+
+    qa = IndependentQualityAssurance()
+    loudness = qa.measure_encoded_loudness(master_wav)
+    assert loudness["true_peak_dbtp"] is not None
+    assert loudness["true_peak_dbtp"] <= -1.0

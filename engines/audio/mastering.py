@@ -13,7 +13,8 @@ class AudioMasteringEngine:
     Multi-track 48 kHz stereo audio production & mastering studio (Section 8 & 16).
     Combines dialogue/narration, original South Asian flute/tanpura background bed,
     procedural Foley SFX (crackling chulha fire, tea pouring, winter breeze, footsteps,
-    morning birds), automatic dialogue ducking, and EBU R128 -14 LUFS / -1 dBTP mastering.
+    morning birds), automatic dialogue ducking, and EBU R128 -14.0 LUFS / -2.0 dBTP
+    PCM mastering with brickwall limiting so post-AAC 192k True Peak stays <= -1.0 dBTP.
     """
 
     SAMPLE_RATE = 48000
@@ -123,7 +124,7 @@ class AudioMasteringEngine:
         subprocess.run(
             [
                 "ffmpeg", "-y", "-i", str(pre_master),
-                "-af", "loudnorm=I=-14:TP=-1.0:LRA=11",
+                "-af", "loudnorm=I=-14.0:TP=-2.0:LRA=11,alimiter=limit=0.79:attack=5:release=50:level=disabled",
                 "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le",
                 str(out_master_wav),
             ],

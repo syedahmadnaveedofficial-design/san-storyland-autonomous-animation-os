@@ -233,6 +233,7 @@ class AutonomousProductionPipeline:
                 firewall_summary=self.firewall.get_summary(),
                 run_vision_qa=not allow_test_fixture_audio,
                 target_duration_sec=req.target_duration_sec,
+                render_stats=render_stats,
             )
 
             elapsed_min = round((time.monotonic() - t_start) / 60.0, 3)
