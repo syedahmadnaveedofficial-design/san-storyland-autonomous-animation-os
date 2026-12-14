@@ -1028,7 +1028,7 @@ class ArticulatedPuppetDecomposer:
         seam_feather = max(2.5, min(6.0, 0.018 * fg_w))
 
         def _smooth_step(edge0: float, edge1: float, val: np.ndarray) -> np.ndarray:
-            t = np.clip((val - edge0) / max(1e-3, edge1 - edge0), 0.0, 1.0)
+            t = np.clip((val - edge0) / np.maximum(1e-3, edge1 - edge0), 0.0, 1.0)
             return t * t * (3.0 - 2.0 * t)
 
         sl = seam_left_x[:, None]
