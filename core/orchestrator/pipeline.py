@@ -126,9 +126,10 @@ class AutonomousProductionPipeline:
                 self.sm.transition(job, ProductionState.ANIMATION_PRODUCTION, "Parallel 2D skeletal animation")
                 self.sm.transition(job, ProductionState.REMOTE_RENDERING, f"Rendering {len(screenplay.scenes)} scenes in parallel on Modal")
                 import modal as _modal
-                
-                render_scene_remote = _modal.Function.from_name("san-storyland-render-worker-v9", "render_scene_remote")
 
+                render_scene_remote = _modal.Function.from_name(
+                    "san-storyland-render-worker-v9", "render_scene_remote"
+                )
 
                 payloads = [
                     {
@@ -230,6 +231,8 @@ class AutonomousProductionPipeline:
                 originality_report=orig_report,
                 voice_metadata=voice_meta_all,
                 firewall_summary=self.firewall.get_summary(),
+                run_vision_qa=not allow_test_fixture_audio,
+                target_duration_sec=req.target_duration_sec,
             )
 
             elapsed_min = round((time.monotonic() - t_start) / 60.0, 3)
@@ -242,10 +245,18 @@ class AutonomousProductionPipeline:
 
             if not qa_report.overall_pass:
                 plan = self.healer.plan_repair(qa_report, job.retry_count, job.max_retries)
+                b2_paused: dict[str, Any] = {}
+                if upload_to_private_storage and qa_report.technical_pass and final_mp4.exists():
+                    b2_key = f"jobs/{job.job_id}/Final_Video.mp4"
+                    b2_paused["b2_video"] = self.storage.upload_private_file(
+                        final_mp4, b2_key, "video/mp4", job_id=job.job_id
+                    )
                 self.sm.transition(job, ProductionState.PAUSED_QUALITY_FAILURE, plan.reason)
                 return {
                     "job_id": job.job_id,
                     "state": job.state.value,
+                    "elapsed_minutes": elapsed_min,
+                    "delivery_manifest": b2_paused,
                     "quality_report": qa_report.model_dump(mode="json"),
                     "repair_plan": plan.__dict__,
                 }
