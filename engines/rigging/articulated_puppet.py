@@ -872,7 +872,7 @@ class ArticulatedPuppetDecomposer:
 
             # Trim outer rectangular corners near top cut above jy + 0.35*ry
             corner_zone = (yy < jy + 0.35 * ry) & (np.abs(xx - jx) > rx * 1.04)
-            seg_alpha[corner_zone] *= np.clip((yy[corner_zone][:, 0] if False else (yy - jy) / (0.35 * ry))[corner_zone], 0.0, 1.0)
+            seg_alpha = np.where(corner_zone, seg_alpha * np.clip((yy - jy) / (0.35 * ry), 0.0, 1.0), seg_alpha)
 
             # Synthesize smooth color-matched semi-elliptical capsule disc centered at (jx, jy)
             disc_t = np.clip((1.0 - dist) / 0.24, 0.0, 1.0)
@@ -908,7 +908,7 @@ class ArticulatedPuppetDecomposer:
             dist = np.sqrt(nx * nx + ny * ny)
 
             corner_zone = (yy > jy - 0.35 * ry) & (np.abs(xx - jx) > rx * 1.04)
-            seg_alpha[corner_zone] *= np.clip(((jy - yy) / (0.35 * ry))[corner_zone], 0.0, 1.0)
+            seg_alpha = np.where(corner_zone, seg_alpha * np.clip((jy - yy) / (0.35 * ry), 0.0, 1.0), seg_alpha)
 
             disc_t = np.clip((1.0 - dist) / 0.24, 0.0, 1.0)
             disc_smooth = disc_t * disc_t * (3.0 - 2.0 * disc_t)
