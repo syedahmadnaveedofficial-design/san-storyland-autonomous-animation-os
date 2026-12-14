@@ -245,7 +245,10 @@ class AutonomousWritersRoom:
     def _deterministic_fallback_concepts(topic: str, genre: str | None) -> list[StoryConcept]:
         base_genre = genre or "moral_emotional_comedy"
         low = topic.lower()
-        if "chai" not in low and "tea" not in low:
+        import re as _re
+        
+        if not _re.search(r"\b(chai|tea)\b", low):
+
             # Topic-adaptive multi-genre fallback concepts (prevents hardcoded chai reuse on new topics)
             return [
                 StoryConcept(
