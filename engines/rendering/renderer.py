@@ -103,7 +103,7 @@ class Native60FPSVectorRenderer:
                 "w": width,
                 "h": height,
                 "fps": fps,
-                "v": "9.1.4",
+                "v": "9.1.5",
             },
             sort_keys=True,
         ).encode("utf-8")
@@ -475,6 +475,10 @@ class Native60FPSVectorRenderer:
                     leg_stride_deg = _read_telemetry_field(telemetry, "leg_stride_deg")
                     r_hand_x = _read_telemetry_field(telemetry, "r_hand_x")
                     r_hand_y = _read_telemetry_field(telemetry, "r_hand_y")
+                    if (r_hand_x is None or r_hand_y is None) and isinstance(telemetry, dict):
+                        rh_w = telemetry.get("r_hand_world")
+                        if isinstance(rh_w, (tuple, list)) and len(rh_w) >= 2:
+                            r_hand_x, r_hand_y = float(rh_w[0]), float(rh_w[1])
 
                     if head_deg is None:
                         head_deg = float(getattr(pose, "head_tilt_deg", 0.0))
@@ -490,7 +494,7 @@ class Native60FPSVectorRenderer:
                     l_arm_tracker.record(l_arm_deg)
                     leg_stride_tracker.record(leg_stride_deg)
 
-                    # Attach interactive South Asian hand-held prop directly to live hand coords
+                    # 5-phase physical prop interaction (REACH -> GRASP -> ACTIVATE -> PLACE -> RELEASE)
                     prop_name = self.prop_engine.select_prop_for_action(
                         action_str, scene.food_actions, actor_id=cid
                     )
@@ -507,6 +511,8 @@ class Native60FPSVectorRenderer:
                             facing=facing,
                             t=t,
                             scale=total_scale,
+                            phase_progress=progress,
+                            resting_surface_y=feet_y - 72.0 * total_scale,
                         ):
                             prop_attached_frames += 1
 

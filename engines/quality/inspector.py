@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import random
 import re
 import subprocess
 import time
@@ -18,17 +19,22 @@ from security.secret_management.redactor import get_secret, redact_secrets
 
 class IndependentQualityAssurance:
     """
-    Independent 3-dimension Quality Assurance Department (Section 11, 17, 21 & Workstreams I, J, K, L).
+    Independent 3-dimension Quality Assurance Department (Parts 22, 23 & Section 11, 17, 21):
     - Objective ffprobe checks (1920x1080, native >= 60 FPS, H.264/AAC, 48kHz stereo, 9-10 min runtime gate).
     - Real encoded audio EBU R128 integrated loudness (LUFS) & strict True Peak <= -1.0 dBTP check.
-    - Objective temporal motion verification across 4 spaced frames (rejects static slideshows) plus
-      per-scene joint articulation & shot-diversity telemetry audit.
-    - Evidence-based Vision-Language Model inspection on extracted keyframes with 3-provider resilient
-      multimodal fallback:
-      1. Dynamic Gemini Flash (GET /v1beta/models, 2 attempts with 4s backoff)
-      2. Dynamic Groq Vision (GET /openai/v1/models picking active vision / llama-4 multimodal model)
-      3. OpenRouter explicit :free Vision models (never routing through text-only openrouter/free)
-    - Section 17 Rule: NEVER converts an unavailable vision check into a silent pass.
+    - Independent Computer-Vision Temporal & Frame-Integrity Audit (`audit_video_frames_cv`) inspecting
+      decoded MP4 pixels directly (architecturally independent from `renderer.py`):
+        1. Unintended / corrupted black-frame detection (`mean_luma < 6.0` outside 0.5s fade boundaries).
+        2. Global background camera pan/zoom estimation on outer 15% border strips + motion compensation
+           to isolate genuine localized foreground character/prop articulation in the central staging zone.
+        3. Cross-scene color/style cohesion verification (zero abrupt grayscale or flat corrupted drops).
+    - 4-Provider Resilient Live Multimodal Vision QA (`inspect_keyframes_with_vision`):
+        1. Cloudflare Workers AI (`@cf/meta/llama-3.2-11b-vision-instruct`, auto license agreement + raw PNG bytes)
+        2. Live Dynamic OpenRouter Free Vision Discovery (`GET /api/v1/models`, zero hardcoded obsolete IDs)
+        3. Dynamic Gemini Flash (`GET /v1beta/models`, exponential backoff + jitter 4s/9s + circuit breaker)
+        4. Dynamic Groq Vision (`GET /openai/v1/models`, strict active multimodal ID verification)
+    - Strict Part 23.7 Rule: 100% fail-closed (`vision_gate_status = "UNVERIFIED"`, `overall_pass = False`
+      when `run_vision_qa=True` and all remote vision providers fail). NEVER fabricates a pass.
     """
 
     MIN_WIDTH = 1920
@@ -40,19 +46,33 @@ class IndependentQualityAssurance:
     FULL_LENGTH_MIN_ACTUAL_SEC = 520.0
     FULL_LENGTH_MAX_ACTUAL_SEC = 620.0
 
-    VISION_RETRY_ATTEMPTS = 2
+    BLACK_FRAME_LUMA_THRESHOLD = 6.0
+    FADE_BOUNDARY_SEC = 0.5
+    CV_PAIR_DELTA_SEC = 0.08
+    MIN_FOREGROUND_LOCALIZED_MOTION = 1.2
+    MIN_FOREGROUND_MEAN_EXCESS = 0.35
+
+    CF_VISION_MODEL = "@cf/meta/llama-3.2-11b-vision-instruct"
+    VISION_RETRY_BACKOFFS_SEC: tuple[float, ...] = (4.0, 9.0)
+    VISION_RETRY_ATTEMPTS = 3
     VISION_RETRY_BACKOFF_SEC = 4.0
-    OPENROUTER_VISION_FREE_MODELS = (
-        "qwen/qwen2.5-vl-72b-instruct:free",
-        "google/gemma-3-27b-it:free",
-        "meta-llama/llama-3.2-11b-vision-instruct:free",
-    )
+    GEMINI_CB_FAILURE_THRESHOLD = 2
+    GEMINI_CB_COOLDOWN_SEC = 120.0
+
+    def __init__(self) -> None:
+        self._cf_license_agreed: bool = False
+        self._gemini_cb_failures: int = 0
+        self._gemini_cb_open_until: float = 0.0
 
     def probe_video(self, mp4_path: Path) -> dict[str, Any]:
         cmd = [
-            "ffprobe", "-v", "error",
-            "-show_entries", "format=duration,size:stream=codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,sample_rate,channels",
-            "-of", "json",
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration,size:stream=codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,sample_rate,channels",
+            "-of",
+            "json",
             str(mp4_path),
         ]
         res = subprocess.run(cmd, capture_output=True, text=True, check=True)
@@ -85,9 +105,14 @@ class IndependentQualityAssurance:
         """
         res = subprocess.run(
             [
-                "ffmpeg", "-i", str(mp4_path),
-                "-af", "ebur128=peak=true:framelog=quiet",
-                "-f", "null", "-",
+                "ffmpeg",
+                "-i",
+                str(mp4_path),
+                "-af",
+                "ebur128=peak=true:framelog=quiet",
+                "-f",
+                "null",
+                "-",
             ],
             capture_output=True,
             text=True,
@@ -120,15 +145,48 @@ class IndependentQualityAssurance:
             "true_peak_dbfs": true_peak_dbtp,
         }
 
+    @staticmethod
+    def _extract_raw_rgb_frame(
+        mp4_path: Path,
+        timestamp_sec: float,
+        width: int = 320,
+        height: int = 180,
+    ) -> np.ndarray | None:
+        expected_bytes = width * height * 3
+        res = subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-ss",
+                f"{max(0.0, timestamp_sec):.3f}",
+                "-i",
+                str(mp4_path),
+                "-vframes",
+                "1",
+                "-vf",
+                f"scale={width}:{height}",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "pipe:1",
+            ],
+            capture_output=True,
+            check=False,
+        )
+        if len(res.stdout) != expected_bytes:
+            return None
+        return np.frombuffer(res.stdout, dtype=np.uint8).astype(np.float32).reshape((height, width, 3))
+
     def measure_temporal_motion(
         self,
         mp4_path: Path,
         duration_sec: float | None = None,
     ) -> dict[str, Any]:
         """
-        Workstream 14: Extracts 4 frames spaced across the video and computes mean
-        inter-frame pixel difference to objectively verify genuine animation motion
-        and reject static slideshows.
+        Extracts 4 frames spaced across the video and computes mean inter-frame pixel
+        difference to objectively verify genuine animation motion and reject static slideshows.
         """
         if duration_sec is None:
             try:
@@ -142,22 +200,10 @@ class IndependentQualityAssurance:
         else:
             timestamps = [0.05, 0.15, 0.25, 0.35]
 
-        w, h = 320, 180
-        expected_bytes = w * h * 3
         frames: list[np.ndarray] = []
-
         for ts in timestamps:
-            res = subprocess.run(
-                [
-                    "ffmpeg", "-v", "error", "-ss", f"{ts:.2f}", "-i", str(mp4_path),
-                    "-vframes", "1", "-vf", f"scale={w}:{h}",
-                    "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
-                ],
-                capture_output=True,
-                check=False,
-            )
-            if len(res.stdout) == expected_bytes:
-                arr = np.frombuffer(res.stdout, dtype=np.uint8).astype(np.float32).reshape((h, w, 3))
+            arr = self._extract_raw_rgb_frame(mp4_path, ts, width=320, height=180)
+            if arr is not None:
                 frames.append(arr)
 
         if len(frames) < 2:
@@ -187,6 +233,401 @@ class IndependentQualityAssurance:
         }
 
     @staticmethod
+    def _rgb_to_luma(frame_rgb: np.ndarray) -> np.ndarray:
+        return (
+            0.2126 * frame_rgb[..., 0]
+            + 0.7152 * frame_rgb[..., 1]
+            + 0.0722 * frame_rgb[..., 2]
+        ).astype(np.float32)
+
+    @staticmethod
+    def _warp_2d_or_3d(
+        arr: np.ndarray,
+        dx: float,
+        dy: float,
+        scale: float,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Bilinear camera-motion warp (translation + isotropic zoom about frame center).
+        Maps source frame at time t into target frame coordinates at t + dt.
+        Exact identity (0.0 float error) when dx=0, dy=0, scale=1.0.
+        """
+        h, w = arr.shape[:2]
+        cx = (w - 1) * 0.5
+        cy = (h - 1) * 0.5
+        grid_y, grid_x = np.meshgrid(
+            np.arange(h, dtype=np.float32),
+            np.arange(w, dtype=np.float32),
+            indexing="ij",
+        )
+        inv_scale = 1.0 / max(0.5, float(scale))
+        src_x = (grid_x - cx) * inv_scale + cx - float(dx)
+        src_y = (grid_y - cy) * inv_scale + cy - float(dy)
+        valid = (src_x >= 0.0) & (src_x <= float(w - 1)) & (src_y >= 0.0) & (src_y <= float(h - 1))
+
+        sx = np.clip(src_x, 0.0, float(w - 1))
+        sy = np.clip(src_y, 0.0, float(h - 1))
+        x0 = np.floor(sx).astype(np.int32)
+        y0 = np.floor(sy).astype(np.int32)
+        x1 = np.minimum(x0 + 1, w - 1)
+        y1 = np.minimum(y0 + 1, h - 1)
+        wx = sx - x0
+        wy = sy - y0
+
+        if arr.ndim == 3:
+            wx = wx[..., None]
+            wy = wy[..., None]
+
+        top = (1.0 - wx) * arr[y0, x0] + wx * arr[y0, x1]
+        bot = (1.0 - wx) * arr[y1, x0] + wx * arr[y1, x1]
+        warped = (1.0 - wy) * top + wy * bot
+        return warped.astype(np.float32), valid
+
+    @classmethod
+    def _estimate_camera_motion_on_border(
+        cls,
+        luma_t: np.ndarray,
+        luma_next: np.ndarray,
+        border_mask: np.ndarray,
+    ) -> tuple[float, float, float, float]:
+        """
+        Estimates global background camera translation (dx, dy) and zoom scale strictly
+        from the outer 15% border strips so foreground character motion in the center
+        does not bias camera-motion estimation.
+        """
+        h, w = luma_t.shape
+        zero_err = float(np.mean(np.abs(luma_next[border_mask] - luma_t[border_mask])))
+        if zero_err < 1e-3:
+            return 0.0, 0.0, 1.0, zero_err
+
+        best_dx = 0
+        best_dy = 0
+        best_err = zero_err
+
+        # Coarse integer translation search [-8..+8] px on outer border strips
+        for dy in range(-8, 9):
+            y0_dst = max(0, dy)
+            y1_dst = min(h, h + dy)
+            y0_src = max(0, -dy)
+            y1_src = min(h, h - dy)
+            for dx in range(-8, 9):
+                if dx == 0 and dy == 0:
+                    continue
+                x0_dst = max(0, dx)
+                x1_dst = min(w, w + dx)
+                x0_src = max(0, -dx)
+                x1_src = min(w, w - dx)
+                sub_mask = border_mask[y0_dst:y1_dst, x0_dst:x1_dst]
+                if not np.any(sub_mask):
+                    continue
+                diff = np.abs(
+                    luma_next[y0_dst:y1_dst, x0_dst:x1_dst][sub_mask]
+                    - luma_t[y0_src:y1_src, x0_src:x1_src][sub_mask]
+                )
+                err = float(np.mean(diff))
+                if err + 1e-4 < best_err:
+                    best_err = err
+                    best_dx = dx
+                    best_dy = dy
+
+        # Sub-pixel translation + zoom refinement around (best_dx, best_dy)
+        fine_dx = float(best_dx)
+        fine_dy = float(best_dy)
+        fine_scale = 1.0
+        fine_err = best_err
+
+        for ddy in (-0.5, 0.0, 0.5):
+            cand_dy = best_dy + ddy
+            for ddx in (-0.5, 0.0, 0.5):
+                cand_dx = best_dx + ddx
+                for cand_scale in (0.985, 0.9925, 1.0, 1.0075, 1.015):
+                    if ddx == 0.0 and ddy == 0.0 and cand_scale == 1.0 and best_dx == 0 and best_dy == 0:
+                        continue
+                    warped, valid = cls._warp_2d_or_3d(luma_t, cand_dx, cand_dy, cand_scale)
+                    mask = border_mask & valid
+                    if not np.any(mask):
+                        continue
+                    err = float(np.mean(np.abs(luma_next[mask] - warped[mask])))
+                    if err + 1e-4 < fine_err:
+                        fine_err = err
+                        fine_dx = cand_dx
+                        fine_dy = cand_dy
+                        fine_scale = cand_scale
+
+        return fine_dx, fine_dy, fine_scale, fine_err
+
+    @staticmethod
+    def _color_histogram_descriptor(frame_rgb: np.ndarray, bins_per_channel: int = 8) -> np.ndarray:
+        parts: list[np.ndarray] = []
+        for ch in range(3):
+            hist, _ = np.histogram(frame_rgb[..., ch], bins=bins_per_channel, range=(0.0, 256.0))
+            parts.append(hist.astype(np.float32))
+        vec = np.concatenate(parts)
+        norm = float(np.linalg.norm(vec))
+        return vec / norm if norm > 0.0 else vec
+
+    def _analyze_cv_frame_pairs(
+        self,
+        frame_pairs: list[tuple[float, np.ndarray, np.ndarray]],
+        duration_sec: float,
+    ) -> dict[str, Any]:
+        """
+        Pure-CV analyzer over sampled (timestamp_sec, frame_t, frame_t_plus_dt) RGB pairs.
+        Architecturally independent from renderer.py.
+        """
+        if not frame_pairs:
+            return {
+                "cv_checked": False,
+                "checkpoints_sampled": 0,
+                "checkpoint_timestamps_sec": [],
+                "pair_delta_sec": self.CV_PAIR_DELTA_SEC,
+                "black_frames_detected": False,
+                "black_frame_timestamps": [],
+                "min_frame_luma": None,
+                "mean_frame_luma": None,
+                "camera_motion_estimates": [],
+                "foreground_residual_motions": [],
+                "foreground_localized_p95_motions": [],
+                "mean_foreground_residual_motion": 0.0,
+                "max_foreground_localized_motion": 0.0,
+                "foreground_articulation_verified": False,
+                "camera_only_motion_detected": False,
+                "static_freeze_detected": False,
+                "cross_scene_color_cohesion": {
+                    "cohesion_pass": True,
+                    "grayscale_drop_detected": False,
+                    "corrupted_flat_frame_detected": False,
+                    "keyframe_mean_saturations": [],
+                    "keyframe_mean_lumas": [],
+                    "histogram_cosine_similarity_min": 1.0,
+                },
+                "cv_pass": True,
+            }
+
+        h, w = frame_pairs[0][1].shape[:2]
+        bh = max(1, int(round(h * 0.15)))
+        bw = max(1, int(round(w * 0.15)))
+        border_mask = np.zeros((h, w), dtype=bool)
+        border_mask[:bh, :] = True
+        border_mask[h - bh :, :] = True
+        border_mask[:, :bw] = True
+        border_mask[:, w - bw :] = True
+
+        cy0, cy1 = int(round(h * 0.18)), int(round(h * 0.85))
+        cx0, cx1 = int(round(w * 0.20)), int(round(w * 0.80))
+        center_mask = np.zeros((h, w), dtype=bool)
+        center_mask[cy0:cy1, cx0:cx1] = True
+
+        black_frame_timestamps: list[float] = []
+        all_lumas: list[float] = []
+        keyframe_lumas: list[float] = []
+        keyframe_luma_stds: list[float] = []
+        keyframe_saturations: list[float] = []
+        keyframe_histograms: list[np.ndarray] = []
+
+        camera_estimates: list[dict[str, float]] = []
+        fg_residual_means: list[float] = []
+        fg_localized_p95_excess: list[float] = []
+        fg_mean_excess_list: list[float] = []
+        raw_pair_mads: list[float] = []
+        rigid_camera_explained_flags: list[bool] = []
+
+        dt = self.CV_PAIR_DELTA_SEC
+
+        for ts, frame_t, frame_next in frame_pairs:
+            luma_t = self._rgb_to_luma(frame_t)
+            luma_next = self._rgb_to_luma(frame_next)
+
+            for sample_ts, luma_arr in ((ts, luma_t), (ts + dt, luma_next)):
+                m_luma = float(np.mean(luma_arr))
+                all_lumas.append(m_luma)
+                outside_fade = (
+                    sample_ts >= self.FADE_BOUNDARY_SEC
+                    and sample_ts <= (duration_sec - self.FADE_BOUNDARY_SEC)
+                )
+                if outside_fade and m_luma < self.BLACK_FRAME_LUMA_THRESHOLD:
+                    black_frame_timestamps.append(round(sample_ts, 3))
+
+            # Cross-scene color/style descriptors on checkpoint keyframe
+            kf_luma_mean = float(np.mean(luma_t))
+            kf_luma_std = float(np.std(luma_t))
+            chroma_map = np.max(frame_t, axis=2) - np.min(frame_t, axis=2)
+            kf_sat_mean = float(np.mean(chroma_map))
+            keyframe_lumas.append(round(kf_luma_mean, 2))
+            keyframe_luma_stds.append(round(kf_luma_std, 2))
+            keyframe_saturations.append(round(kf_sat_mean, 2))
+            keyframe_histograms.append(self._color_histogram_descriptor(frame_t))
+
+            # Camera motion estimation on outer 15% border strips & foreground compensation
+            border_uncomp = float(np.mean(np.abs(luma_next[border_mask] - luma_t[border_mask])))
+            raw_mad = float(np.mean(np.abs(frame_next - frame_t)))
+            raw_pair_mads.append(raw_mad)
+
+            est_dx, est_dy, est_scale, _ = self._estimate_camera_motion_on_border(
+                luma_t, luma_next, border_mask
+            )
+            warped_rgb, valid = self._warp_2d_or_3d(frame_t, est_dx, est_dy, est_scale)
+            res_map = np.mean(np.abs(frame_next - warped_rgb), axis=2)
+
+            valid_border = border_mask & valid
+            valid_center = center_mask & valid
+            border_comp_mad = float(np.mean(res_map[valid_border])) if np.any(valid_border) else 0.0
+            border_comp_p95 = (
+                float(np.percentile(res_map[valid_border], 95)) if np.any(valid_border) else 0.0
+            )
+
+            fg_comp_mean = float(np.mean(res_map[valid_center])) if np.any(valid_center) else 0.0
+            fg_comp_p95 = (
+                float(np.percentile(res_map[valid_center], 95)) if np.any(valid_center) else 0.0
+            )
+
+            net_localized = max(0.0, fg_comp_p95 - border_comp_p95)
+            net_mean_excess = max(0.0, fg_comp_mean - border_comp_mad)
+
+            fg_residual_means.append(round(fg_comp_mean, 3))
+            fg_localized_p95_excess.append(round(net_localized, 3))
+            fg_mean_excess_list.append(round(net_mean_excess, 3))
+
+            camera_shift_mag = (est_dx**2 + est_dy**2) ** 0.5 + abs(est_scale - 1.0) * 160.0
+            has_camera_motion = border_uncomp >= 1.0 or camera_shift_mag >= 0.75
+            rigid_explained = has_camera_motion and (
+                border_comp_mad <= border_uncomp * 0.65 + 0.6
+            )
+            rigid_camera_explained_flags.append(rigid_explained)
+
+            camera_estimates.append(
+                {
+                    "timestamp_sec": round(ts, 3),
+                    "dx_px": round(est_dx, 3),
+                    "dy_px": round(est_dy, 3),
+                    "zoom_scale": round(est_scale, 4),
+                    "border_uncompensated_mad": round(border_uncomp, 3),
+                    "border_compensated_mad": round(border_comp_mad, 3),
+                }
+            )
+
+        max_fg_localized = round(float(max(fg_localized_p95_excess)), 3)
+        mean_fg_residual = round(float(np.mean(fg_residual_means)), 3)
+        max_fg_mean_excess = float(max(fg_mean_excess_list))
+        max_raw_mad = float(max(raw_pair_mads))
+
+        # Non-rigid full-frame animation fallback (e.g., dense particle/crowd motion everywhere)
+        non_rigid_active = (
+            mean_fg_residual >= 3.0 and not any(rigid_camera_explained_flags)
+        )
+        foreground_articulation_verified = (
+            max_fg_localized >= self.MIN_FOREGROUND_LOCALIZED_MOTION
+            or max_fg_mean_excess >= self.MIN_FOREGROUND_MEAN_EXCESS
+            or non_rigid_active
+        )
+        camera_only_motion_detected = (
+            any(rigid_camera_explained_flags) and not foreground_articulation_verified
+        )
+        static_freeze_detected = (
+            max_raw_mad < 0.5 and not foreground_articulation_verified
+        )
+
+        # Cross-Scene Color / Style Cohesion Check
+        max_sat = max(keyframe_saturations) if keyframe_saturations else 0.0
+        min_sat = min(keyframe_saturations) if keyframe_saturations else 0.0
+        grayscale_drop_detected = (
+            len(keyframe_saturations) >= 2 and max_sat >= 18.0 and min_sat < 2.5
+        )
+        corrupted_flat_frame_detected = any(
+            (ts >= self.FADE_BOUNDARY_SEC and ts <= (duration_sec - self.FADE_BOUNDARY_SEC))
+            and (std_val < 1.0 or not np.isfinite(std_val))
+            for (ts, _, _), std_val in zip(frame_pairs, keyframe_luma_stds)
+        )
+
+        hist_sims: list[float] = []
+        for idx in range(len(keyframe_histograms) - 1):
+            sim = float(np.dot(keyframe_histograms[idx], keyframe_histograms[idx + 1]))
+            hist_sims.append(sim)
+        min_hist_sim = round(min(hist_sims), 4) if hist_sims else 1.0
+
+        cohesion_pass = not grayscale_drop_detected and not corrupted_flat_frame_detected
+        black_frames_detected = len(black_frame_timestamps) > 0
+
+        cv_pass = (
+            not black_frames_detected
+            and not camera_only_motion_detected
+            and not static_freeze_detected
+            and cohesion_pass
+        )
+
+        return {
+            "cv_checked": True,
+            "checkpoints_sampled": len(frame_pairs),
+            "checkpoint_timestamps_sec": [round(p[0], 3) for p in frame_pairs],
+            "pair_delta_sec": dt,
+            "black_frames_detected": black_frames_detected,
+            "black_frame_timestamps": sorted(set(black_frame_timestamps)),
+            "min_frame_luma": round(min(all_lumas), 2) if all_lumas else None,
+            "mean_frame_luma": round(float(np.mean(all_lumas)), 2) if all_lumas else None,
+            "camera_motion_estimates": camera_estimates,
+            "foreground_residual_motions": fg_residual_means,
+            "foreground_localized_p95_motions": fg_localized_p95_excess,
+            "mean_foreground_residual_motion": mean_fg_residual,
+            "max_foreground_localized_motion": max_fg_localized,
+            "foreground_articulation_verified": foreground_articulation_verified,
+            "camera_only_motion_detected": camera_only_motion_detected,
+            "static_freeze_detected": static_freeze_detected,
+            "cross_scene_color_cohesion": {
+                "cohesion_pass": cohesion_pass,
+                "grayscale_drop_detected": grayscale_drop_detected,
+                "corrupted_flat_frame_detected": corrupted_flat_frame_detected,
+                "keyframe_mean_saturations": keyframe_saturations,
+                "keyframe_mean_lumas": keyframe_lumas,
+                "histogram_cosine_similarity_min": min_hist_sim,
+            },
+            "cv_pass": cv_pass,
+        }
+
+    def audit_video_frames_cv(
+        self,
+        mp4_path: Path,
+        duration_sec: float | None = None,
+    ) -> dict[str, Any]:
+        """
+        Part 22: Independent Computer-Vision Temporal & Frame-Integrity Audit.
+        Samples consecutive frame pairs (t and t + 0.08s) at 4 narrative checkpoints
+        directly from the encoded MP4:
+          1. Detects unintended/corrupted black frames (mean_luma < 6.0 outside 0.5s fade boundaries).
+          2. Separates background camera translation/zoom (estimated on outer 15% border strips)
+             from localized foreground character/prop articulation in the central staging zone.
+          3. Verifies cross-scene color/style cohesion (zero abrupt grayscale or flat corrupted drops).
+        """
+        if duration_sec is None:
+            try:
+                duration_sec = float(self.probe_video(mp4_path).get("duration_sec", 0.0))
+            except Exception:
+                duration_sec = 0.0
+
+        dt = self.CV_PAIR_DELTA_SEC
+        fractions = (0.15, 0.38, 0.62, 0.85)
+        if duration_sec >= 1.3:
+            min_t = self.FADE_BOUNDARY_SEC + 0.02
+            max_t = max(min_t, duration_sec - self.FADE_BOUNDARY_SEC - dt - 0.02)
+            checkpoints = [round(max(min_t, min(max_t, duration_sec * f)), 3) for f in fractions]
+        elif duration_sec > 0.25:
+            min_t = 0.04
+            max_t = max(min_t, duration_sec - dt - 0.02)
+            checkpoints = [round(max(min_t, min(max_t, duration_sec * f)), 3) for f in fractions]
+        else:
+            checkpoints = [0.05, 0.15, 0.25, 0.35]
+
+        pairs: list[tuple[float, np.ndarray, np.ndarray]] = []
+        for ts in checkpoints:
+            f_t = self._extract_raw_rgb_frame(mp4_path, ts, width=320, height=180)
+            f_next = self._extract_raw_rgb_frame(mp4_path, ts + dt, width=320, height=180)
+            if f_t is not None and f_next is not None:
+                pairs.append((ts, f_t, f_next))
+
+        if len(pairs) < 2:
+            return self._analyze_cv_frame_pairs([], duration_sec)
+        return self._analyze_cv_frame_pairs(pairs, duration_sec)
+
+    @staticmethod
     def _extract_json_object(raw_text: str) -> dict[str, Any]:
         cleaned = raw_text.strip()
         if cleaned.startswith("```"):
@@ -199,6 +640,271 @@ class IndependentQualityAssurance:
         if not isinstance(parsed, dict):
             raise ValueError("Vision response JSON must be an object.")
         return parsed
+
+    @staticmethod
+    def _extract_chat_content(data: dict[str, Any]) -> str:
+        choices = data.get("choices") or []
+        if not choices or not isinstance(choices[0], dict):
+            return ""
+        msg = choices[0].get("message") or {}
+        content = msg.get("content", "")
+        if isinstance(content, list):
+            return "".join(
+                str(part.get("text", ""))
+                for part in content
+                if isinstance(part, dict) and part.get("type") in (None, "text", "output_text")
+            )
+        return str(content or "")
+
+    def _call_cloudflare_vision(
+        self,
+        account_id: str,
+        api_token: str,
+        rubric: str,
+        png_bytes_list: list[bytes],
+        b64_images: list[str],
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """
+        Provider 1: Cloudflare Workers AI `@cf/meta/llama-3.2-11b-vision-instruct`
+        (10,000 free Neurons/day). Automatically accepts Meta Llama 3.2 license once
+        if needed, then submits raw PNG byte-array (with data-URI fallback) + strict rubric.
+        """
+        if not png_bytes_list and not b64_images:
+            return None, "Cloudflare Vision skipped: no keyframe bytes"
+
+        endpoint = (
+            f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{self.CF_VISION_MODEL}"
+        )
+        headers = {
+            "Authorization": f"Bearer {api_token}",
+            "Content-Type": "application/json",
+        }
+        raw_png = png_bytes_list[0] if png_bytes_list else base64.b64decode(b64_images[0])
+        byte_array = list(raw_png)
+
+        try:
+            with httpx.Client(timeout=50.0) as client:
+                if not self._cf_license_agreed:
+                    try:
+                        client.post(endpoint, headers=headers, json={"prompt": "agree"}, timeout=15.0)
+                    except Exception:
+                        pass
+                    self._cf_license_agreed = True
+
+                payload: dict[str, Any] = {
+                    "prompt": rubric,
+                    "image": byte_array,
+                    "max_tokens": 450,
+                    "temperature": 0.2,
+                }
+                resp = client.post(endpoint, headers=headers, json=payload)
+
+                body_text_lower = (resp.text or "").lower()
+                if (
+                    resp.status_code != 200 or "agree" in body_text_lower
+                ) and any(tok in body_text_lower for tok in ("license", "prompt with 'agree'", '"agree"', "community license")):
+                    client.post(endpoint, headers=headers, json={"prompt": "agree"}, timeout=15.0)
+                    self._cf_license_agreed = True
+                    resp = client.post(endpoint, headers=headers, json=payload)
+
+                if resp.status_code == 400 and b64_images:
+                    alt_payload: dict[str, Any] = {
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": [
+                                    {"type": "text", "text": rubric},
+                                    {
+                                        "type": "image_url",
+                                        "image_url": {"url": f"data:image/png;base64,{b64_images[0]}"},
+                                    },
+                                ],
+                            }
+                        ],
+                        "image": byte_array,
+                        "max_tokens": 450,
+                        "temperature": 0.2,
+                    }
+                    resp = client.post(endpoint, headers=headers, json=alt_payload)
+
+                if resp.status_code != 200:
+                    return None, f"CloudflareWorkersAI HTTP {resp.status_code}"
+
+                data = resp.json()
+                result_obj = data.get("result") if isinstance(data, dict) else None
+                parsed: dict[str, Any] | None = None
+                if isinstance(result_obj, dict):
+                    if result_obj.get("overall_visual_score") is not None:
+                        parsed = dict(result_obj)
+                    elif isinstance(result_obj.get("response"), dict):
+                        parsed = dict(result_obj["response"])
+                    elif result_obj.get("response"):
+                        parsed = self._extract_json_object(str(result_obj["response"]))
+                    elif result_obj.get("choices"):
+                        parsed = self._extract_json_object(self._extract_chat_content(result_obj))
+                elif isinstance(result_obj, str) and result_obj.strip():
+                    parsed = self._extract_json_object(result_obj)
+
+                if not parsed or parsed.get("overall_visual_score") is None:
+                    return None, "CloudflareWorkersAI missing overall_visual_score"
+
+                parsed["vision_checked"] = True
+                parsed["provider"] = "cloudflare_workers_ai"
+                parsed["model"] = self.CF_VISION_MODEL
+                return parsed, None
+        except Exception as exc:
+            return None, f"CloudflareWorkersAI error: {redact_secrets(str(exc))[:140]}"
+
+    @staticmethod
+    def _discover_openrouter_free_vision_models(
+        client: httpx.Client,
+        openrouter_key: str | None = None,
+    ) -> list[str]:
+        """
+        Live dynamic OpenRouter free vision model discovery via GET /api/v1/models.
+        Filters models where float(pricing.get("prompt", "1")) == 0.0 AND
+        ("image" in architecture.input_modalities or "vl"/"vision" in id).
+        Zero hardcoded obsolete model IDs.
+        """
+        headers: dict[str, str] = {}
+        if openrouter_key:
+            headers["Authorization"] = f"Bearer {openrouter_key}"
+        try:
+            resp = client.get(
+                "https://openrouter.ai/api/v1/models",
+                headers=headers,
+                timeout=15.0,
+            )
+            if resp.status_code != 200:
+                return []
+            models = resp.json().get("data", []) or []
+            scored: list[tuple[int, int, int, int, str]] = []
+            for m in models:
+                if not isinstance(m, dict):
+                    continue
+                mid = str(m.get("id", "")).strip()
+                lower = mid.lower()
+                if not mid or lower in ("openrouter/free", "openrouter/auto"):
+                    continue
+                if any(bad in lower for bad in ("whisper", "tts", "embed", "guard", "moderation")):
+                    continue
+
+                pricing = m.get("pricing") or {}
+                if not isinstance(pricing, dict):
+                    continue
+                try:
+                    prompt_price = float(pricing.get("prompt", "1"))
+                    completion_price = float(pricing.get("completion", "0") or 0.0)
+                    image_price = float(pricing.get("image", "0") or 0.0)
+                except (TypeError, ValueError):
+                    continue
+                if prompt_price != 0.0 or completion_price != 0.0 or image_price != 0.0:
+                    continue
+
+                arch = m.get("architecture") or {}
+                input_mods = (
+                    [str(x).lower() for x in (arch.get("input_modalities") or [])]
+                    if isinstance(arch, dict)
+                    else []
+                )
+                modality_str = str(arch.get("modality") or "").lower() if isinstance(arch, dict) else ""
+                has_image_modality = (
+                    "image" in input_mods
+                    or "image->" in modality_str
+                    or "+image" in modality_str
+                )
+                has_vision_id = ("vl" in lower) or ("vision" in lower)
+                if not (has_image_modality or has_vision_id):
+                    continue
+
+                free_tag_score = 1 if ":free" in lower else 0
+                family_score = (
+                    3
+                    if any(
+                        fam in lower
+                        for fam in ("qwen", "gemma-3", "llama-3.2", "llama-4", "pixtral", "mistral-small-3")
+                    )
+                    else (2 if any(fam in lower for fam in ("internvl", "kimi", "vl")) else 1)
+                )
+                ctx_len = int(m.get("context_length") or 0)
+                scored.append(
+                    (
+                        1 if has_image_modality else 0,
+                        free_tag_score,
+                        family_score,
+                        ctx_len,
+                        mid,
+                    )
+                )
+
+            scored.sort(reverse=True)
+            return [item[4] for item in scored[:3]]
+        except Exception:
+            return []
+
+    def _call_openrouter_vision(
+        self,
+        openrouter_key: str,
+        rubric: str,
+        b64_images: list[str],
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """
+        Provider 2: Live Dynamic OpenRouter Free Vision Discovery (top 3 active free
+        multimodal models from /api/v1/models; zero hardcoded obsolete model IDs).
+        """
+        image_parts = [
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}
+            for b64 in b64_images
+        ]
+        errors: list[str] = []
+        try:
+            with httpx.Client(timeout=50.0) as client:
+                models = self._discover_openrouter_free_vision_models(client, openrouter_key)
+                if not models:
+                    return None, "OpenRouter dynamic discovery found zero active free vision models"
+
+                for model_id in models:
+                    payload = {
+                        "model": model_id,
+                        "messages": [
+                            {"role": "user", "content": [{"type": "text", "text": rubric}, *image_parts]}
+                        ],
+                        "temperature": 0.2,
+                        "max_tokens": 450,
+                    }
+                    try:
+                        resp = client.post(
+                            "https://openrouter.ai/api/v1/chat/completions",
+                            headers={
+                                "Authorization": f"Bearer {openrouter_key}",
+                                "Content-Type": "application/json",
+                                "HTTP-Referer": "https://san-storyland.local",
+                                "X-Title": "SAN Storyland QA",
+                            },
+                            json=payload,
+                        )
+                        if resp.status_code != 200:
+                            errors.append(f"OpenRouter({model_id}) HTTP {resp.status_code}")
+                            continue
+                        text_out = self._extract_chat_content(resp.json()).strip()
+                        if not text_out:
+                            errors.append(f"OpenRouter({model_id}) empty response")
+                            continue
+                        parsed = self._extract_json_object(text_out)
+                        if parsed.get("overall_visual_score") is None:
+                            errors.append(f"OpenRouter({model_id}) missing overall_visual_score")
+                            continue
+                        parsed["vision_checked"] = True
+                        parsed["provider"] = "openrouter"
+                        parsed["model"] = model_id
+                        return parsed, None
+                    except Exception as exc:
+                        errors.append(f"OpenRouter({model_id}) error: {redact_secrets(str(exc))[:100]}")
+                        continue
+        except Exception as exc:
+            errors.append(f"OpenRouter error: {redact_secrets(str(exc))[:120]}")
+
+        return None, "; ".join(errors) or "OpenRouter Vision unavailable"
 
     @staticmethod
     def _discover_gemini_flash_model(client: httpx.Client, gemini_key: str) -> str:
@@ -247,9 +953,14 @@ class IndependentQualityAssurance:
         b64_images: list[str],
     ) -> tuple[dict[str, Any] | None, str | None, int | None]:
         """
-        Calls dynamic Gemini Flash with bounded retry (2 attempts, 3s backoff).
-        Returns (parsed_result, error_note, last_http_status).
+        Provider 3: Dynamic Gemini Flash with exponential backoff + jitter (4s, 9s)
+        and circuit breaker. Returns (parsed_result, error_note, last_http_status).
         """
+        now = time.monotonic()
+        if now < self._gemini_cb_open_until:
+            rem = int(max(1.0, round(self._gemini_cb_open_until - now)))
+            return None, f"Gemini circuit breaker open ({rem}s cooldown remaining)", 429
+
         parts: list[dict[str, Any]] = [{"text": rubric}]
         for b64 in b64_images:
             parts.append({"inline_data": {"mime_type": "image/png", "data": b64}})
@@ -265,12 +976,14 @@ class IndependentQualityAssurance:
 
         last_err: str | None = None
         last_status: int | None = None
+        backoffs = self.VISION_RETRY_BACKOFFS_SEC
+        max_attempts = len(backoffs) + 1
 
         with httpx.Client(timeout=45.0) as client:
             model_name = self._discover_gemini_flash_model(client, gemini_key)
             endpoint = f"https://generativelanguage.googleapis.com/v1beta/{model_name}:generateContent"
 
-            for attempt in range(1, self.VISION_RETRY_ATTEMPTS + 1):
+            for attempt_idx in range(max_attempts):
                 try:
                     resp = client.post(
                         endpoint,
@@ -288,50 +1001,94 @@ class IndependentQualityAssurance:
                             if isinstance(p, dict)
                         )
                         parsed = self._extract_json_object(text_out)
+                        if parsed.get("overall_visual_score") is None:
+                            last_err = "Gemini missing overall_visual_score"
+                            break
+                        self._gemini_cb_failures = 0
+                        self._gemini_cb_open_until = 0.0
                         parsed["vision_checked"] = True
                         parsed["provider"] = "gemini"
                         parsed["model"] = model_name
                         return parsed, None, 200
 
                     last_err = f"Gemini HTTP {resp.status_code}"
-                    if resp.status_code in (429, 500, 502, 503, 504) and attempt < self.VISION_RETRY_ATTEMPTS:
-                        time.sleep(self.VISION_RETRY_BACKOFF_SEC)
+                    body_snippet = resp.text or ""
+                    if resp.status_code == 429 and ("limit: 0" in body_snippet or "PerDay" in body_snippet):
+                        self._gemini_cb_failures = self.GEMINI_CB_FAILURE_THRESHOLD
+                        self._gemini_cb_open_until = time.monotonic() + self.GEMINI_CB_COOLDOWN_SEC
+                        break
+
+                    if resp.status_code in (429, 500, 502, 503, 504) and attempt_idx < len(backoffs):
+                        jitter = random.uniform(0.0, 0.75)
+                        time.sleep(backoffs[attempt_idx] + jitter)
                         continue
                     break
                 except Exception as exc:
                     last_err = f"Gemini error: {redact_secrets(str(exc))[:140]}"
-                    if attempt < self.VISION_RETRY_ATTEMPTS:
-                        time.sleep(self.VISION_RETRY_BACKOFF_SEC)
+                    if attempt_idx < len(backoffs):
+                        jitter = random.uniform(0.0, 0.75)
+                        time.sleep(backoffs[attempt_idx] + jitter)
                         continue
                     break
+
+        if last_status in (429, 500, 502, 503, 504) or last_status is None:
+            self._gemini_cb_failures += 1
+            if self._gemini_cb_failures >= self.GEMINI_CB_FAILURE_THRESHOLD:
+                self._gemini_cb_open_until = time.monotonic() + self.GEMINI_CB_COOLDOWN_SEC
 
         return None, last_err, last_status
 
     @staticmethod
-    def _extract_chat_content(data: dict[str, Any]) -> str:
-        choices = data.get("choices") or []
-        if not choices or not isinstance(choices[0], dict):
-            return ""
-        msg = choices[0].get("message") or {}
-        content = msg.get("content", "")
-        if isinstance(content, list):
-            return "".join(
-                str(part.get("text", ""))
-                for part in content
-                if isinstance(part, dict) and part.get("type") in (None, "text", "output_text")
+    def _is_verified_groq_multimodal(model_entry: dict[str, Any]) -> bool:
+        if model_entry.get("active") is False:
+            return False
+        mid = str(model_entry.get("id", "")).strip()
+        if not mid:
+            return False
+        lower = mid.lower()
+        if any(
+            bad in lower
+            for bad in (
+                "whisper",
+                "guard",
+                "tts",
+                "playai",
+                "distil",
+                "embed",
+                "llama-3.1",
+                "llama-3.3",
+                "qwen-qwq",
+                "deepseek-r1",
             )
-        return str(content or "")
+        ):
+            return False
 
-    @staticmethod
-    def _discover_groq_vision_models(client: httpx.Client, groq_key: str) -> list[str]:
+        input_mods = model_entry.get("input_modalities") or (
+            (model_entry.get("architecture") or {}).get("input_modalities")
+            if isinstance(model_entry.get("architecture"), dict)
+            else None
+        )
+        if isinstance(input_mods, list) and input_mods:
+            return "image" in [str(x).lower() for x in input_mods]
+
+        return any(
+            tok in lower
+            for tok in (
+                "vision",
+                "-vl",
+                "llava",
+                "pixtral",
+                "llama-4-scout",
+                "llama-4-maverick",
+            )
+        )
+
+    @classmethod
+    def _discover_groq_vision_models(cls, client: httpx.Client, groq_key: str) -> list[str]:
         """
-        Dynamically discovers active Groq multimodal vision / Llama-4 models via
-        GET https://api.groq.com/openai/v1/models.
+        Provider 4 discovery: Queries GET https://api.groq.com/openai/v1/models and strictly
+        verifies active multimodal IDs before calling (never calls unverified/text-only IDs).
         """
-        fallback = [
-            "meta-llama/llama-4-scout-17b-16e-instruct",
-            "meta-llama/llama-4-maverick-17b-128e-instruct",
-        ]
         try:
             resp = client.get(
                 "https://api.groq.com/openai/v1/models",
@@ -339,37 +1096,23 @@ class IndependentQualityAssurance:
                 timeout=15.0,
             )
             if resp.status_code != 200:
-                return fallback
+                return []
             models = resp.json().get("data", []) or []
             candidates: list[str] = []
             for m in models:
-                if not isinstance(m, dict):
-                    continue
-                if m.get("active") is False:
-                    continue
-                mid = str(m.get("id", "")).strip()
-                lower = mid.lower()
-                if not mid:
-                    continue
-                if not ("vision" in lower or "llama-4" in lower):
-                    continue
-                if any(bad in lower for bad in ("whisper", "guard", "tts", "playai", "distil", "embed")):
-                    continue
-                candidates.append(mid)
-
-            if not candidates:
-                return fallback
+                if isinstance(m, dict) and cls._is_verified_groq_multimodal(m):
+                    candidates.append(str(m["id"]).strip())
 
             def _rank(mid: str) -> tuple[int, int, str]:
                 lower = mid.lower()
                 llama4_score = 3 if "llama-4-scout" in lower else (2 if "llama-4" in lower else 1)
-                vision_score = 1 if "vision" in lower else 0
+                vision_score = 1 if ("vision" in lower or "-vl" in lower) else 0
                 return (llama4_score, vision_score, mid)
 
             candidates.sort(key=_rank, reverse=True)
             return candidates[:3]
         except Exception:
-            return fallback
+            return []
 
     def _call_groq_vision(
         self,
@@ -377,7 +1120,7 @@ class IndependentQualityAssurance:
         rubric: str,
         b64_images: list[str],
     ) -> tuple[dict[str, Any] | None, str | None]:
-        """Fallback #2: Dynamic Groq Vision multimodal inspection (llama-4 / vision models)."""
+        """Provider 4: Dynamic Groq Vision with strict multimodal catalog verification."""
         image_parts = [
             {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}
             for b64 in b64_images
@@ -386,6 +1129,9 @@ class IndependentQualityAssurance:
         try:
             with httpx.Client(timeout=45.0) as client:
                 models = self._discover_groq_vision_models(client, groq_key)
+                if not models:
+                    return None, "Groq live catalog has zero verified active multimodal models"
+
                 for model_id in models:
                     payload = {
                         "model": model_id,
@@ -427,89 +1173,37 @@ class IndependentQualityAssurance:
 
         return None, "; ".join(errors) or "Groq Vision unavailable"
 
-    def _call_openrouter_vision(
-        self,
-        openrouter_key: str,
-        rubric: str,
-        b64_images: list[str],
-    ) -> tuple[dict[str, Any] | None, str | None]:
-        """
-        Fallback #3: OpenRouter explicit :free Vision models in priority order.
-        Never uses `openrouter/free` because it can route to text-only models and
-        return empty/non-vision JSON.
-        """
-        image_parts = [
-            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}
-            for b64 in b64_images
-        ]
-        errors: list[str] = []
-        try:
-            with httpx.Client(timeout=50.0) as client:
-                for model_id in self.OPENROUTER_VISION_FREE_MODELS:
-                    payload = {
-                        "model": model_id,
-                        "messages": [
-                            {"role": "user", "content": [{"type": "text", "text": rubric}, *image_parts]}
-                        ],
-                        "temperature": 0.2,
-                        "max_tokens": 450,
-                    }
-                    try:
-                        resp = client.post(
-                            "https://openrouter.ai/api/v1/chat/completions",
-                            headers={
-                                "Authorization": f"Bearer {openrouter_key}",
-                                "Content-Type": "application/json",
-                                "HTTP-Referer": "https://san-storyland.local",
-                                "X-Title": "SAN Storyland QA",
-                            },
-                            json=payload,
-                        )
-                        if resp.status_code != 200:
-                            errors.append(f"OpenRouter({model_id}) HTTP {resp.status_code}")
-                            continue
-                        text_out = self._extract_chat_content(resp.json()).strip()
-                        if not text_out:
-                            errors.append(f"OpenRouter({model_id}) empty response")
-                            continue
-                        parsed = self._extract_json_object(text_out)
-                        if parsed.get("overall_visual_score") is None:
-                            errors.append(f"OpenRouter({model_id}) missing overall_visual_score")
-                            continue
-                        parsed["vision_checked"] = True
-                        parsed["provider"] = "openrouter"
-                        parsed["model"] = model_id
-                        return parsed, None
-                    except Exception as exc:
-                        errors.append(f"OpenRouter({model_id}) error: {redact_secrets(str(exc))[:100]}")
-                        continue
-        except Exception as exc:
-            errors.append(f"OpenRouter error: {redact_secrets(str(exc))[:120]}")
-
-        return None, "; ".join(errors) or "OpenRouter Vision unavailable"
-
     def inspect_keyframes_with_vision(self, mp4_path: Path, duration_sec: float) -> dict[str, Any]:
         """
-        Extracts 2 representative keyframes and evaluates them against the
-        Autodraft South Asian 2D cartoon rubric using 3-provider resilient
-        multimodal fallback:
-        1. Dynamic Gemini Flash (2 attempts, 4s backoff)
-        2. Dynamic Groq Vision (llama-4 / vision models)
-        3. Explicit OpenRouter :free Vision models
+        Extracts 2 representative keyframes and evaluates them against the Autodraft
+        South Asian 2D cartoon rubric using 4-provider resilient multimodal fallback:
+          1. Cloudflare Workers AI (`@cf/meta/llama-3.2-11b-vision-instruct`)
+          2. Live Dynamic OpenRouter Free Vision Discovery (`GET /api/v1/models`)
+          3. Dynamic Gemini Flash (exponential backoff + jitter 4s, 9s + circuit breaker)
+          4. Dynamic Groq Vision (strictly verified multimodal IDs from `/openai/v1/models`)
+        Fail-closed (Part 23.7): returns `vision_gate_status = "UNVERIFIED"` if all fail.
         """
+        cf_account_id = get_secret("CLOUDFLARE_ACCOUNT_ID") or get_secret("CF_ACCOUNT_ID")
+        cf_api_token = get_secret("CLOUDFLARE_API_TOKEN") or get_secret("CF_API_TOKEN")
+        openrouter_key = get_secret("OPENROUTER_API_KEY")
         gemini_key = get_secret("GEMINI_API_KEY")
         groq_key = get_secret("GROQ_API_KEY")
-        openrouter_key = get_secret("OPENROUTER_API_KEY")
-        if not gemini_key and not groq_key and not openrouter_key:
+
+        has_cloudflare = bool(cf_account_id and cf_api_token)
+        if not (has_cloudflare or openrouter_key or gemini_key or groq_key):
             return {
                 "vision_checked": False,
                 "vision_gate_status": "UNVERIFIED",
                 "visual_score": None,
                 "overall_visual_score": None,
-                "notes": "No vision key configured (GEMINI_API_KEY / GROQ_API_KEY / OPENROUTER_API_KEY missing)",
+                "notes": (
+                    "No vision credentials configured "
+                    "(CLOUDFLARE_ACCOUNT_ID+CLOUDFLARE_API_TOKEN / OPENROUTER_API_KEY / GEMINI_API_KEY / GROQ_API_KEY missing)"
+                ),
             }
 
         sample_times = [max(0.5, duration_sec * 0.25), max(1.0, duration_sec * 0.65)]
+        png_bytes_list: list[bytes] = []
         b64_images: list[str] = []
         tmp_frames: list[Path] = []
         try:
@@ -517,8 +1211,17 @@ class IndependentQualityAssurance:
                 png = mp4_path.parent / f"_qa_frame_{idx}.png"
                 subprocess.run(
                     [
-                        "ffmpeg", "-y", "-ss", f"{ts:.2f}", "-i", str(mp4_path),
-                        "-vframes", "1", "-vf", "scale=960:540", str(png),
+                        "ffmpeg",
+                        "-y",
+                        "-ss",
+                        f"{ts:.2f}",
+                        "-i",
+                        str(mp4_path),
+                        "-vframes",
+                        "1",
+                        "-vf",
+                        "scale=960:540",
+                        str(png),
                     ],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
@@ -526,7 +1229,9 @@ class IndependentQualityAssurance:
                 )
                 if png.exists() and png.stat().st_size > 5000:
                     tmp_frames.append(png)
-                    b64_images.append(base64.b64encode(png.read_bytes()).decode("ascii"))
+                    raw_bytes = png.read_bytes()
+                    png_bytes_list.append(raw_bytes)
+                    b64_images.append(base64.b64encode(raw_bytes).decode("ascii"))
 
             if not b64_images:
                 return {
@@ -543,11 +1248,31 @@ class IndependentQualityAssurance:
                 "1. background_craft (detailed illustrated South Asian environment vs flat primitive rectangles)\n"
                 "2. character_craft (sculpted cartoon proportions, expressive eyes/face, South Asian clothing vs primitive stick/circle figures)\n"
                 "3. style_cohesion (traditional 2D cartoon look, no photorealistic AI artifacts, no floating objects)\n"
-                "Return ONLY JSON: {\"background_craft\": int, \"character_craft\": int, \"style_cohesion\": int, "
-                "\"overall_visual_score\": int, \"primitive_geometric_detected\": bool, \"critique\": str}"
+                'Return ONLY JSON: {"background_craft": int, "character_craft": int, "style_cohesion": int, '
+                '"overall_visual_score": int, "primitive_geometric_detected": bool, "critique": str}'
             )
 
             errors: list[str] = []
+
+            # Provider 1: Cloudflare Workers AI (@cf/meta/llama-3.2-11b-vision-instruct)
+            if has_cloudflare and cf_account_id and cf_api_token:
+                parsed, err = self._call_cloudflare_vision(
+                    cf_account_id, cf_api_token, rubric, png_bytes_list, b64_images
+                )
+                if parsed is not None:
+                    return parsed
+                if err:
+                    errors.append(err)
+
+            # Provider 2: Live Dynamic OpenRouter Free Vision Discovery
+            if openrouter_key:
+                parsed, err = self._call_openrouter_vision(openrouter_key, rubric, b64_images)
+                if parsed is not None:
+                    return parsed
+                if err:
+                    errors.append(err)
+
+            # Provider 3: Dynamic Gemini Flash (backoff + jitter + circuit breaker)
             if gemini_key:
                 parsed, err, _status = self._call_gemini_vision(gemini_key, rubric, b64_images)
                 if parsed is not None:
@@ -555,15 +1280,9 @@ class IndependentQualityAssurance:
                 if err:
                     errors.append(err)
 
+            # Provider 4: Dynamic Groq Vision (strict multimodal catalog verification)
             if groq_key:
                 parsed, err = self._call_groq_vision(groq_key, rubric, b64_images)
-                if parsed is not None:
-                    return parsed
-                if err:
-                    errors.append(err)
-
-            if openrouter_key:
-                parsed, err = self._call_openrouter_vision(openrouter_key, rubric, b64_images)
                 if parsed is not None:
                     return parsed
                 if err:
@@ -574,7 +1293,7 @@ class IndependentQualityAssurance:
                 "vision_gate_status": "UNVERIFIED",
                 "visual_score": None,
                 "overall_visual_score": None,
-                "notes": redact_secrets("; ".join(errors) or "Vision QA unavailable")[:240],
+                "notes": redact_secrets("; ".join(errors) or "Vision QA unavailable")[:280],
             }
         except Exception as exc:
             return {
@@ -700,6 +1419,7 @@ class IndependentQualityAssurance:
         probe = self.probe_video(final_mp4)
         loudness = self.measure_encoded_loudness(final_mp4)
         temporal_motion = self.measure_temporal_motion(final_mp4, probe["duration_sec"])
+        cv_frame_audit = self.audit_video_frames_cv(final_mp4, probe["duration_sec"])
         articulation_audit = self.aggregate_articulation_audit(render_stats)
 
         tech_ok = True
@@ -795,7 +1515,7 @@ class IndependentQualityAssurance:
         scene_bonus = 40.0 if len(screenplay.scenes) >= 8 else (28.0 if len(screenplay.scenes) >= 4 else 15.0)
         story_score = min(100.0, orig_score * 0.6 + scene_bonus)
 
-        # Visual Dimension (Section 17: Vision QA + Temporal Motion Gate)
+        # Visual Dimension (Part 22 CV Audit + Part 23 4-Provider Fail-Closed Vision QA)
         vision_res = (
             self.inspect_keyframes_with_vision(final_mp4, probe["duration_sec"])
             if run_vision_qa
@@ -820,7 +1540,7 @@ class IndependentQualityAssurance:
             else:
                 vision_gate_status = "PASSED"
         elif run_vision_qa:
-            # CRITICAL SECTION 17 RULE: never convert unavailable vision check into a silent pass
+            # STRICT PART 23.7 RULE: NEVER convert an unavailable vision check into a silent pass
             vision_gate_status = "UNVERIFIED"
             visual_score = 0.0
             defects.append(
@@ -833,7 +1553,10 @@ class IndependentQualityAssurance:
                         "Vision QA unavailable — visual gate UNVERIFIED "
                         f"({vision_res.get('notes', 'vision provider unavailable')})."
                     ),
-                    remediation_hint="Verify GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY and re-run visual inspection.",
+                    remediation_hint=(
+                        "Verify CLOUDFLARE_ACCOUNT_ID+CLOUDFLARE_API_TOKEN, OPENROUTER_API_KEY, "
+                        "GEMINI_API_KEY, or GROQ_API_KEY and re-run visual inspection."
+                    ),
                 )
             )
         else:
@@ -858,6 +1581,55 @@ class IndependentQualityAssurance:
                     remediation_hint="Ensure genuine per-frame character, lip-sync, and camera animation motion.",
                 )
             )
+
+        if cv_frame_audit.get("cv_checked"):
+            if cv_frame_audit.get("black_frames_detected"):
+                tech_ok = False
+                visual_score = min(visual_score, 30.0)
+                defects.append(
+                    QualityDefect(
+                        defect_id=f"def_{uuid.uuid4().hex[:6]}",
+                        dimension="visual_animation",
+                        severity="critical",
+                        target_component="renderer",
+                        description=(
+                            "Corrupted or unintended black frames detected outside 0.5s fade boundaries "
+                            f"at timestamps {cv_frame_audit.get('black_frame_timestamps')}s."
+                        ),
+                        remediation_hint="Inspect scene transitions and background compositing for blank/black frame drops.",
+                    )
+                )
+            if cv_frame_audit.get("camera_only_motion_detected"):
+                visual_score = min(visual_score, 42.0)
+                defects.append(
+                    QualityDefect(
+                        defect_id=f"def_{uuid.uuid4().hex[:6]}",
+                        dimension="visual_animation",
+                        severity="critical",
+                        target_component="renderer",
+                        description=(
+                            "Camera-only pan/zoom detected without localized foreground character articulation "
+                            f"(max localized foreground residual={cv_frame_audit.get('max_foreground_localized_motion')})."
+                        ),
+                        remediation_hint="Ensure genuine character skeletal limb, head, viseme, and prop animation independent of camera pan/zoom.",
+                    )
+                )
+            cohesion = cv_frame_audit.get("cross_scene_color_cohesion") or {}
+            if not cohesion.get("cohesion_pass", True):
+                visual_score = min(visual_score, 45.0)
+                defects.append(
+                    QualityDefect(
+                        defect_id=f"def_{uuid.uuid4().hex[:6]}",
+                        dimension="visual_animation",
+                        severity="critical",
+                        target_component="renderer",
+                        description=(
+                            "Cross-scene color/style cohesion failure: abrupt grayscale or flat corrupted palette drop detected "
+                            f"(saturations={cohesion.get('keyframe_mean_saturations')})."
+                        ),
+                        remediation_hint="Maintain consistent South Asian 2D color palette and illustrated lighting across all scenes.",
+                    )
+                )
 
         # Voice & Audio Dimension (Strict True Peak <= -1.0 dBTP ceiling)
         neural_count = sum(1 for v in voice_metadata if v.get("neural_verified"))
@@ -916,6 +1688,7 @@ class IndependentQualityAssurance:
                 "ffprobe": probe,
                 "encoded_loudness": loudness,
                 "temporal_motion": temporal_motion,
+                "cv_frame_audit": cv_frame_audit,
                 "articulation_audit": articulation_audit,
                 "vision_qa": vision_res,
                 "vision_gate_status": vision_gate_status,

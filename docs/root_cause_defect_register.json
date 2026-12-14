@@ -1,0 +1,83 @@
+{
+  "baseline_benchmark": "jobs/bench_40b7de60/Final_Video.mp4",
+  "audit_timestamp": "2026-12-14T16:28:00+05:00",
+  "defects": [
+    {
+      "defect_id": "DEF-01",
+      "affected_engine": "engines/rigging/articulated_puppet.py",
+      "evidence": "Fixed rectangular crops (x: 0-32%, 24-76%, 68-100%; y: 0-27%, 23-60%, 55-100%) with only 6 rigid parts and no elbow/knee/wrist/ankle joints.",
+      "root_cause": "Lack of silhouette-contour landmark detection, lack of 2-segment limb subdivision (upper/forearm/hand, thigh/shin/foot), and lack of circular hidden-joint overlap capsules.",
+      "severity": "CRITICAL",
+      "proposed_correction": "Implement 14-part contour-aware anatomical decomposition with hidden-joint overlap capsules and 2-bone analytical IK for elbows/knees + ground-locked feet.",
+      "dependencies": [],
+      "acceptance_test": "test_14_part_contour_rig_ik_and_foot_lock",
+      "status": "IN_PROGRESS"
+    },
+    {
+      "defect_id": "DEF-02",
+      "affected_engine": "engines/environment/illustrated_bg.py",
+      "evidence": "bench_40b7de60 reported illustrated_bg_scenes: 9/12 (3 scenes fell back to vector environment).",
+      "root_cause": "Single-attempt HTTP call without retry/backoff under 4-container parallel burst, and container-local /tmp cache prevented cross-container reuse.",
+      "severity": "MAJOR",
+      "proposed_correction": "Add 3-attempt exponential backoff with jitter + persistent Backblaze B2 cross-container cache (cache/backgrounds/ & cache/characters/).",
+      "dependencies": ["integrations/storage/private_storage.py"],
+      "acceptance_test": "test_background_generator_retry_and_b2_cache",
+      "status": "IN_PROGRESS"
+    },
+    {
+      "defect_id": "DEF-03",
+      "affected_engine": "engines/voice/studio.py & engines/lipsync/aligner.py",
+      "evidence": "normalize_text passed Urdu Nastaliq or raw Roman Urdu into KPipeline(lang_code='h') when text_hindi was absent, and discarded Kokoro's returned phoneme string ps.",
+      "root_cause": "espeak-ng 'hi' requires Devanagari script for accurate Hindustani G2P; aligner relied on heuristic character mapping rather than Kokoro's actual G2P phoneme output + forced acoustic alignment.",
+      "severity": "CRITICAL",
+      "proposed_correction": "Implement Urdu-Nastaliq & Roman-Hindustani -> Devanagari phonetic G2P transliterator, capture exact Kokoro IPA phonemes ps, and run Viterbi forced acoustic alignment.",
+      "dependencies": [],
+      "acceptance_test": "test_urdu_hindi_g2p_and_viterbi_forced_lipsync",
+      "status": "IN_PROGRESS"
+    },
+    {
+      "defect_id": "DEF-04",
+      "affected_engine": "engines/quality/inspector.py",
+      "evidence": "bench_40b7de60 paused with Vision QA UNVERIFIED (Gemini 429, hardcoded Groq/OpenRouter 404), and motion QA relied on global inter-frame diff + self-reported rig telemetry.",
+      "root_cause": "No Cloudflare Workers AI Llama-3.2-11B-Vision adapter, hardcoded OpenRouter free vision IDs instead of live modality discovery, and lack of camera-compensated character motion CV check.",
+      "severity": "CRITICAL",
+      "proposed_correction": "Add Cloudflare Workers AI @cf/meta/llama-3.2-11b-vision-instruct + live OpenRouter free vision discovery + Gemini backoff/circuit-breaker + independent camera-compensated character motion & black-frame CV audit.",
+      "dependencies": [],
+      "acceptance_test": "test_independent_cv_motion_and_vision_discovery",
+      "status": "IN_PROGRESS"
+    },
+    {
+      "defect_id": "DEF-05",
+      "affected_engine": "engines/storytelling/writers_room.py & engines/storyboard/animatic.py",
+      "evidence": "Offline/rate-limit fallback story was hardcoded to Chacha Kareem winter chai stall, and no pre-render shot-level timed animatic existed.",
+      "root_cause": "Lack of topic-driven procedural fallback and shot-level timed animatic planner.",
+      "severity": "CRITICAL",
+      "proposed_correction": "Upgrade writers' room to 3-pass low-TPM LLM generation + topic-adaptive multi-genre generator (zero hardcoded chai-wala reuse on new topics) + shot-level TimedAnimaticEngine.",
+      "dependencies": [],
+      "acceptance_test": "test_topic_generalization_and_timed_animatic",
+      "status": "IN_PROGRESS"
+    },
+    {
+      "defect_id": "DEF-06",
+      "affected_engine": "engines/food/prop_interaction.py",
+      "evidence": "Props attached continuously to hand coordinate throughout scene without reach/grasp/activate/place/release phases or state transitions.",
+      "root_cause": "Stateless per-frame prop drawing.",
+      "severity": "MAJOR",
+      "proposed_correction": "Implement 5-phase physical object interaction state machine (REACH -> GRASP -> ACTIVATE -> PLACE -> RELEASE) with persistent fill/cooking state and grip overlay.",
+      "dependencies": ["engines/rigging/articulated_puppet.py"],
+      "acceptance_test": "test_five_phase_physical_prop_state_machine",
+      "status": "IN_PROGRESS"
+    },
+    {
+      "defect_id": "DEF-07",
+      "affected_engine": "security/financial_firewall/firewall.py & apps/api/src/index.ts",
+      "evidence": "Owner dashboard required manual Cloudflare secret CLI/UI setup for OWNER_ACCESS_CODE_HASH and lacked brute-force rate limiting & one-time secure bootstrap.",
+      "root_cause": "Missing atomic reservation lock in Python firewall and missing one-time cryptographic bootstrap + rate-limiter in Cloudflare Worker.",
+      "severity": "MAJOR",
+      "proposed_correction": "Add atomic threading.Lock reservation + aggregate compute tracking in firewall; add PBKDF2-SHA256 + HMAC-authorized one-time bootstrap, brute-force rate limiter, and prompt-injection guard in Cloudflare Worker.",
+      "dependencies": [],
+      "acceptance_test": "test_atomic_firewall_concurrent_budget_and_security",
+      "status": "IN_PROGRESS"
+    }
+  ]
+}

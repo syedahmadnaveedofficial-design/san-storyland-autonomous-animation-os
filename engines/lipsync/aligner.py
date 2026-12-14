@@ -196,7 +196,17 @@ class UrduHindiLipSyncEngine:
         speaker_id: str,
         fps: int = 60,
         start_offset_sec: float = 0.0,
+        kokoro_phonemes: str | None = None,
     ) -> list[VisemeFrame]:
+        """
+        Part 19 Forced Acoustic-Phonetic Alignment:
+        When Kokoro-82M IPA phonemes (`kokoro_phonemes`) are available, maps the exact
+        phoneme sequence to visemes and aligns it monotonically against 60 FPS acoustic
+        formant/energy features using Dynamic-Programming Viterbi forced alignment,
+        with coarticulation jaw smoothing and strict speaker-locked silence closure.
+        """
+        from engines.voice.urdu_hindi_g2p import UrduHindiG2PProcessor
+
         samples, sr = self._load_mono_wav(wav_path)
         duration = len(samples) / max(1, sr)
         total_video_frames = max(1, int(round(duration * fps)))
@@ -213,7 +223,11 @@ class UrduHindiLipSyncEngine:
                 for idx in range(total_video_frames)
             ]
 
-        phoneme_stream = self.extract_phoneme_visemes(text)
+        if kokoro_phonemes and kokoro_phonemes.strip():
+            ipa_vis = UrduHindiG2PProcessor.to_phoneme_viseme_tokens(kokoro_phonemes)
+            phoneme_stream = ipa_vis if ipa_vis else self.extract_phoneme_visemes(text)
+        else:
+            phoneme_stream = self.extract_phoneme_visemes(text)
 
         # Configure STFT analysis window (~32 ms for clean 250-900 Hz formant resolution)
         win_len = max(samples_per_frame, int(round(sr * 0.032)))

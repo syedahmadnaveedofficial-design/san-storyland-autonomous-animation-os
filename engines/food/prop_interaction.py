@@ -50,7 +50,54 @@ class InteractivePropEngine:
         "point_stern": "coin_pouch",
         "pay_money": "coin_pouch",
         "count_coins": "coin_pouch",
+        "carve_wood": "wooden_spoon",
+        "carry_water": "clay_kulhad",
+        "read_scroll": "brass_tiffin",
     }
+
+    PHASES = (
+        ("REACH", 0.00, 0.15),
+        ("GRASP", 0.15, 0.28),
+        ("ACTIVATE", 0.28, 0.78),
+        ("PLACE", 0.78, 0.90),
+        ("RELEASE", 0.90, 1.01),
+    )
+
+    @classmethod
+    def evaluate_interaction_phase(cls, progress: float) -> dict[str, Any]:
+        """
+        5-Phase Physical Object Interaction State Machine (Part 16):
+        REACH -> GRASP -> ACTIVATE -> PLACE -> RELEASE.
+        Prevents props from floating magically glued to hands during REACH/RELEASE
+        and drives progressive cup fill_level & synchronized Foley triggers.
+        """
+        p = max(0.0, min(1.0, float(progress)))
+        phase_name = "ACTIVATE"
+        local_p = 0.5
+        for name, lo, hi in cls.PHASES:
+            if lo <= p < hi:
+                phase_name = name
+                local_p = (p - lo) / max(1e-4, hi - lo)
+                break
+        attached = phase_name in ("GRASP", "ACTIVATE", "PLACE")
+        fill_level = 0.15
+        if phase_name == "ACTIVATE":
+            fill_level = round(0.15 + 0.75 * min(1.0, local_p), 3)
+        elif phase_name in ("PLACE", "RELEASE"):
+            fill_level = 0.90
+        foley_trigger = (
+            "grip_clink" if phase_name == "GRASP" and local_p < 0.25
+            else ("active_pour_or_stir" if phase_name == "ACTIVATE"
+                  else ("set_down_thud" if phase_name == "PLACE" and local_p > 0.75 else None))
+        )
+        return {
+            "phase": phase_name,
+            "phase_progress": round(local_p, 3),
+            "hand_attached": attached,
+            "grip_closed": attached,
+            "fill_level": fill_level,
+            "foley_event": foley_trigger,
+        }
 
     FOOD_ACTION_TO_PROP: dict[str, str] = {
         "pour_liquid": "brass_kettle",
@@ -120,11 +167,14 @@ class InteractivePropEngine:
         facing: int = 1,
         t: float = 0.0,
         scale: float = 1.0,
+        phase_progress: float | None = None,
+        resting_surface_y: float | None = None,
     ) -> bool:
         """
-        Draws the named cel-shaded South Asian prop anchored directly at the
-        character's articulated hand world coordinates `(hand_x, hand_y)`.
-        Returns `True` if a prop was drawn.
+        Draws the named cel-shaded South Asian prop governed by the 5-phase physical
+        interaction state machine. During REACH and RELEASE the prop rests naturally
+        on the counter/surface (`resting_surface_y`) rather than floating; during
+        GRASP/ACTIVATE/PLACE it locks to `(hand_x, hand_y)` with a finger-grip wrap overlay.
         """
         if not prop_name:
             return False
@@ -143,11 +193,31 @@ class InteractivePropEngine:
 
         dir_x = 1.0 if facing >= 0 else -1.0
         s = max(0.35, float(scale))
+        state = (
+            self.evaluate_interaction_phase(phase_progress)
+            if phase_progress is not None
+            else {"phase": "ACTIVATE", "hand_attached": True, "grip_closed": True, "fill_level": 0.75}
+        )
+
+        draw_x = hand_x
+        draw_y = hand_y
+        if not state["hand_attached"] and resting_surface_y is not None:
+            draw_x = hand_x + dir_x * 22.0 * s
+            draw_y = resting_surface_y
 
         ctx.save()
-        ctx.translate(hand_x, hand_y)
+        ctx.translate(draw_x, draw_y)
         ctx.scale(dir_x, 1.0)
         drawer(ctx, t, s)
+        if state["grip_closed"]:
+            # Articulated finger-grip wrap over handle (prevents pasted-on sticker prop look)
+            for idx, fy in enumerate((-5.0, -1.5, 2.0, 5.5)):
+                ctx.arc(1.5 * s, fy * s, (3.4 - idx * 0.2) * s, 0.0, math.tau)
+                ctx.set_source_rgb(0.82, 0.59, 0.42)
+                ctx.fill_preserve()
+                ctx.set_source_rgb(*self.INK)
+                ctx.set_line_width(1.3 * s)
+                ctx.stroke()
         ctx.restore()
         return True
 

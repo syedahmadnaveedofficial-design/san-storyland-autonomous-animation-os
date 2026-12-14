@@ -2,17 +2,37 @@ export interface Env {
   DB: D1Database;
   OWNER_EMAIL: string;
   OWNER_SESSION_SECRET: string;
-  OWNER_ACCESS_CODE_HASH: string;
+  OWNER_ACCESS_CODE_HASH?: string;
   WORKER_AUTH_SECRET: string;
   WORKER_BASE_URL: string;
   MAX_AUTHORIZED_SPEND_PKR: string;
 }
 
 const SESSION_COOKIE = "san_storyland_session";
+const PBKDF2_ITERATIONS = 100_000;
 
 async function sha256Hex(data: string): Promise<string> {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(data));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function pbkdf2Hex(password: string, saltHex: string, iterations = PBKDF2_ITERATIONS): Promise<string> {
+  const keyMat = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const saltBytes = new Uint8Array(
+    (saltHex.match(/.{1,2}/g) || []).map((b) => parseInt(b, 16))
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt: saltBytes, iterations, hash: "SHA-256" },
+    keyMat,
+    256
+  );
+  return [...new Uint8Array(bits)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 async function hmacHex(secret: string, message: string): Promise<string> {
@@ -25,6 +45,13 @@ async function hmacHex(secret: string, message: string): Promise<string> {
   );
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message));
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
 }
 
 async function signWorkerHeaders(
@@ -44,6 +71,35 @@ async function signWorkerHeaders(
     "X-Storyland-Nonce": nonce,
     "X-Storyland-Signature": signature,
   };
+}
+
+async function verifyWorkerHMAC(
+  req: Request,
+  secret: string,
+  path: string,
+  rawBody: string
+): Promise<boolean> {
+  if (!secret) return false;
+  const ts = req.headers.get("X-Storyland-Timestamp") || "";
+  const nonce = req.headers.get("X-Storyland-Nonce") || "";
+  const sig = (req.headers.get("X-Storyland-Signature") || "").trim().toLowerCase();
+  const tsNum = Number(ts);
+  if (!ts || !nonce || !sig || !Number.isFinite(tsNum)) return false;
+  if (Math.abs(Date.now() / 1000 - tsNum) > 120) return false;
+  const bodyHash = await sha256Hex(rawBody);
+  const canonical = `${req.method.toUpperCase()}\n${path}\n${ts}\n${nonce}\n${bodyHash}`;
+  const expected = await hmacHex(secret, canonical);
+  return timingSafeEqual(expected, sig);
+}
+
+function sanitizeTopicInput(raw: string): string {
+  // Strips control characters, HTML tags, URLs, and prompt-override injection markers
+  // while preserving English, Roman Urdu, Urdu Nastaliq, and Hindi Devanagari.
+  let clean = raw.replace(/[\u0000-\u001F\u007F]/g, " ");
+  clean = clean.replace(/<[^>]*>/g, " ");
+  clean = clean.replace(/https?:\/\/\S+/gi, " ");
+  clean = clean.replace(/(ignore previous|system prompt|override firewall|bypass pkr)/gi, "");
+  return clean.replace(/\s+/g, " ").trim().slice(0, 500);
 }
 
 function parseCookies(req: Request): Record<string, string> {
@@ -72,6 +128,25 @@ async function requireOwner(req: Request, env: Env): Promise<string | null> {
   return row.owner_email;
 }
 
+async function verifyOwnerCode(code: string, env: Env): Promise<boolean> {
+  const pbkdfRow = await env.DB.prepare(
+    "SELECT value FROM system_config WHERE key = 'owner_password_pbkdf2'"
+  ).first<{ value: string }>();
+  if (pbkdfRow?.value && pbkdfRow.value.startsWith("pbkdf2$")) {
+    const parts = pbkdfRow.value.split("$");
+    if (parts.length === 4) {
+      const iters = Math.min(PBKDF2_ITERATIONS, Math.max(10_000, Number(parts[1]) || PBKDF2_ITERATIONS));
+      const derived = await pbkdf2Hex(code, parts[2], iters);
+      return timingSafeEqual(derived, parts[3].toLowerCase());
+    }
+  }
+  if (env.OWNER_ACCESS_CODE_HASH) {
+    const providedHash = await sha256Hex(code);
+    return timingSafeEqual(providedHash, env.OWNER_ACCESS_CODE_HASH.trim().toLowerCase());
+  }
+  return false;
+}
+
 function jsonResponse(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -80,6 +155,7 @@ function jsonResponse(data: unknown, status = 200, extraHeaders: Record<string, 
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
       "X-Frame-Options": "DENY",
+      "Referrer-Policy": "no-referrer",
       ...extraHeaders,
     },
   });
@@ -99,6 +175,54 @@ export default {
       });
     }
 
+    if (path === "/api/auth/bootstrap-status" && request.method === "GET") {
+      const pbkdfRow = await env.DB.prepare(
+        "SELECT value FROM system_config WHERE key = 'owner_password_pbkdf2'"
+      ).first<{ value: string }>();
+      const initialized = Boolean(pbkdfRow?.value || env.OWNER_ACCESS_CODE_HASH);
+      return jsonResponse({ initialized, owner_email: env.OWNER_EMAIL });
+    }
+
+    // One-time HMAC-authenticated cryptographic owner credential bootstrap (Part 28)
+    if (path === "/api/auth/bootstrap" && request.method === "POST") {
+      const rawBody = await request.text();
+      const hmacOk = await verifyWorkerHMAC(request, env.WORKER_AUTH_SECRET, path, rawBody);
+      if (!hmacOk) {
+        return jsonResponse({ error: "Signed bootstrap authorization required." }, 401);
+      }
+      const existing = await env.DB.prepare(
+        "SELECT value FROM system_config WHERE key = 'owner_password_pbkdf2'"
+      ).first<{ value: string }>();
+      if (existing?.value) {
+        return jsonResponse({ error: "Owner credentials already initialized." }, 409);
+      }
+      const body = JSON.parse(rawBody || "{}") as { email?: string; access_code?: string };
+      const email = (body.email || "").trim().toLowerCase();
+      const code = (body.access_code || "").trim();
+      if (email !== env.OWNER_EMAIL.toLowerCase()) {
+        return jsonResponse({ error: "Unauthorized email for bootstrap." }, 403);
+      }
+      if (code.length < 12) {
+        return jsonResponse({ error: "Access code must be at least 12 characters." }, 400);
+      }
+      const saltBytes = new Uint8Array(16);
+      crypto.getRandomValues(saltBytes);
+      const saltHex = [...saltBytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+      const derived = await pbkdf2Hex(code, saltHex, PBKDF2_ITERATIONS);
+      const stored = `pbkdf2$${PBKDF2_ITERATIONS}$${saltHex}$${derived}`;
+      await env.DB.prepare(
+        "INSERT OR REPLACE INTO system_config (key, value, updated_at) VALUES ('owner_password_pbkdf2', ?1, datetime('now'))"
+      )
+        .bind(stored)
+        .run();
+      await env.DB.prepare(
+        "INSERT INTO security_audit_log (event_type, actor, detail, severity, created_at) VALUES ('OWNER_BOOTSTRAP', ?1, 'PBKDF2-SHA256 owner auth initialized', 'INFO', datetime('now'))"
+      )
+        .bind(email)
+        .run();
+      return jsonResponse({ initialized: true, kdf: "PBKDF2-SHA256" }, 201);
+    }
+
     if (path === "/api/auth/login" && request.method === "POST") {
       const body = (await request.json().catch(() => ({}))) as { email?: string; access_code?: string };
       const email = (body.email || "").trim().toLowerCase();
@@ -106,8 +230,19 @@ export default {
       if (email !== env.OWNER_EMAIL.toLowerCase()) {
         return jsonResponse({ error: "Unauthorized account." }, 403);
       }
-      const providedHash = await sha256Hex(code);
-      if (!env.OWNER_ACCESS_CODE_HASH || providedHash !== env.OWNER_ACCESS_CODE_HASH.trim().toLowerCase()) {
+
+      // Brute-force rate limiter: max 5 failures per 15 minutes
+      const failRow = await env.DB.prepare(
+        "SELECT COUNT(*) as cnt FROM security_audit_log WHERE event_type = 'AUTH_FAILURE' AND actor = ?1 AND created_at >= datetime('now', '-15 minutes')"
+      )
+        .bind(email)
+        .first<{ cnt: number }>();
+      if ((failRow?.cnt || 0) >= 5) {
+        return jsonResponse({ error: "Too many failed login attempts. Try again in 15 minutes." }, 429);
+      }
+
+      const valid = await verifyOwnerCode(code, env);
+      if (!valid) {
         await env.DB.prepare(
           "INSERT INTO security_audit_log (event_type, actor, detail, severity, created_at) VALUES (?1, ?2, ?3, ?4, datetime('now'))"
         )
@@ -115,6 +250,7 @@ export default {
           .run();
         return jsonResponse({ error: "Invalid credentials." }, 401);
       }
+
       const rawToken = crypto.randomUUID() + "-" + crypto.randomUUID();
       const tokenHash = await sha256Hex(rawToken + env.OWNER_SESSION_SECRET);
       const expiresAt = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
@@ -179,9 +315,9 @@ export default {
           genre?: string;
           target_duration_sec?: number;
         };
-        const topic = (body.topic || "").trim();
+        const topic = sanitizeTopicInput(body.topic || "");
         if (topic.length < 4) {
-          return jsonResponse({ error: "Please provide a topic or moral (at least 4 characters)." }, 400);
+          return jsonResponse({ error: "Please provide a valid topic or moral (at least 4 characters)." }, 400);
         }
         const jobId = `job_${crypto.randomUUID().slice(0, 10)}`;
         const language = body.language || "urdu";
@@ -196,7 +332,6 @@ export default {
           .bind(jobId, topic, language, genre, duration, now)
           .run();
 
-        // Dispatch asynchronously to hardened remote Hugging Face Space worker
         if (env.WORKER_BASE_URL && env.WORKER_AUTH_SECRET) {
           const workerPayload = JSON.stringify({
             job_id: jobId,
@@ -230,12 +365,13 @@ export default {
                 const resJson = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
                 const finalState = resp.ok ? String(resJson.state || "DELIVERED") : "FAILED";
                 await env.DB.prepare(
-                  "UPDATE production_jobs SET state = ?1, progress_pct = ?2, delivery_manifest_json = ?3, error_message = ?4, updated_at = datetime('now') WHERE id = ?5"
+                  "UPDATE production_jobs SET state = ?1, progress_pct = ?2, delivery_manifest_json = ?3, checkpoint_json = ?4, error_message = ?5, updated_at = datetime('now') WHERE id = ?6"
                 )
                   .bind(
                     finalState,
-                    finalState === "DELIVERED" ? 100.0 : 50.0,
+                    finalState === "DELIVERED" ? 100.0 : 85.0,
                     JSON.stringify(resJson.delivery_manifest || {}),
+                    JSON.stringify(resJson.quality_report || {}),
                     resp.ok ? null : JSON.stringify(resJson),
                     jobId
                   )
@@ -252,6 +388,32 @@ export default {
         }
 
         return jsonResponse({ job_id: jobId, state: "QUEUED", topic }, 201);
+      }
+
+      const jobMatch = path.match(/^\/api\/jobs\/([a-zA-Z0-9_-]+)(?:\/(pause|resume))?$/);
+      if (jobMatch) {
+        const [, jid, action] = jobMatch;
+        if (!action && request.method === "GET") {
+          const row = await env.DB.prepare("SELECT * FROM production_jobs WHERE id = ?1").bind(jid).first();
+          if (!row) return jsonResponse({ error: "Job not found." }, 404);
+          return jsonResponse(row);
+        }
+        if (action === "pause" && request.method === "POST") {
+          await env.DB.prepare(
+            "UPDATE production_jobs SET state = 'PAUSED_RESOURCE_LIMIT', updated_at = datetime('now') WHERE id = ?1"
+          )
+            .bind(jid)
+            .run();
+          return jsonResponse({ job_id: jid, state: "PAUSED_RESOURCE_LIMIT" });
+        }
+        if (action === "resume" && request.method === "POST") {
+          await env.DB.prepare(
+            "UPDATE production_jobs SET state = 'QUEUED', updated_at = datetime('now') WHERE id = ?1"
+          )
+            .bind(jid)
+            .run();
+          return jsonResponse({ job_id: jid, state: "QUEUED" });
+        }
       }
 
       if (path === "/api/security/kill-switch" && request.method === "POST") {
@@ -273,7 +435,6 @@ export default {
       return jsonResponse({ error: "Endpoint not found." }, 404);
     }
 
-    // Serve Private Owner Command Center HTML (Section 26)
     return new Response(DASHBOARD_HTML, {
       headers: {
         "Content-Type": "text/html; charset=utf-8",
@@ -297,7 +458,7 @@ const DASHBOARD_HTML = `<!doctype html>
   header{display:flex;justify-content:space-between;align-items:center;padding:16px 24px;border-bottom:1px solid var(--border);background:#121921;}
   .badge{display:inline-block;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;background:#1e293b;color:var(--accent);border:1px solid var(--border);}
   main{max-width:1240px;margin:24px auto;padding:0 20px;display:grid;gap:20px;}
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;}
   .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:18px;}
   h1,h2,h3{margin:0 0 10px;}
   label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px;}
@@ -325,7 +486,7 @@ const DASHBOARD_HTML = `<!doctype html>
 <main>
   <section id="login-view" class="card" style="max-width:440px;margin:40px auto;">
     <h2>Private Owner Authentication</h2>
-    <p class="muted">Authorized identity: syedahmadnaveed.official@gmail.com</p>
+    <p class="muted">Authorized identity: syedahmadnaveed.official@gmail.com (PBKDF2-SHA256 + Rate-Limited)</p>
     <label>Owner Email</label>
     <input id="email" value="syedahmadnaveed.official@gmail.com" type="email"/>
     <label>Owner Access Code</label>
@@ -338,9 +499,9 @@ const DASHBOARD_HTML = `<!doctype html>
     <div class="grid">
       <div class="card">
         <h3>Create New Cartoon Video</h3>
-        <p class="muted">Only a topic or moral is required. All creative & animation decisions run autonomously.</p>
+        <p class="muted">Only a topic or moral is required. All creative, 14-bone rigging, voice & editing decisions run autonomously.</p>
         <label>Topic or Moral *</label>
-        <textarea id="topic" rows="3" placeholder="e.g., Sardi mein ek gareeb chai wale ki kahani, moral imaandari."></textarea>
+        <textarea id="topic" rows="3" placeholder="e.g., Gaon ke imaandar barhai ki kahani, moral sachai aur hunar."></textarea>
         <label>Language (Optional)</label>
         <select id="language">
           <option value="urdu">Urdu (Default)</option>
@@ -349,7 +510,7 @@ const DASHBOARD_HTML = `<!doctype html>
           <option value="dual">Dual Urdu + Hindi</option>
         </select>
         <label>Genre (Optional)</label>
-        <input id="genre" placeholder="Auto-selected by Writers' Room"/>
+        <input id="genre" placeholder="Auto-selected by 25-role Writers' Room"/>
         <label>Target Duration (Seconds, default 570 = 9.5 min)</label>
         <input id="duration" type="number" value="570" min="30" max="900"/>
         <div style="margin-top:14px;"><button onclick="createJob()">Launch Autonomous Production</button></div>
@@ -357,18 +518,17 @@ const DASHBOARD_HTML = `<!doctype html>
       </div>
 
       <div class="card">
-        <h3>Financial Firewall & System Health</h3>
-        <p>Authorized Expenditure: <strong>PKR 0.00</strong></p>
-        <p>Verified Spend: <strong style="color:var(--ok)">PKR 0.00</strong></p>
+        <h3>Financial Firewall, QA & System Health</h3>
+        <p>Authorized Expenditure: <strong>PKR 0.00</strong> · Verified Spend: <strong style="color:var(--ok)">PKR 0.00</strong></p>
         <p>Local Workload: <strong>ZERO (100% Remote)</strong></p>
-        <p>Output Standard: <strong>Native 1920×1080 @ 60 FPS · −14 LUFS</strong></p>
+        <p>Output Standard: <strong>Native 1920×1080 @ 60 FPS · −14 LUFS · ≤ −1.0 dBTP</strong></p>
         <p>Kill Switch: <strong id="kill-status">OFF</strong></p>
         <button class="secondary" onclick="refreshDashboard()">Refresh Live Status</button>
       </div>
     </div>
 
     <div class="card" style="margin-top:16px;">
-      <h3>Production Queue & Completed Videos</h3>
+      <h3>Production Queue, Quality Reports & Completed Videos</h3>
       <table>
         <thead><tr><th>Job ID</th><th>Topic</th><th>State</th><th>Progress</th><th>Output</th></tr></thead>
         <tbody id="jobs-body"></tbody>

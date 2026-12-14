@@ -16,6 +16,7 @@ from engines.quality.inspector import IndependentQualityAssurance
 from engines.recovery.self_healing import AutonomousSelfHealingEngine
 from engines.rendering.renderer import Native60FPSVectorRenderer
 from engines.screenplay.generator import ScreenplayAndStoryboardEngine
+from engines.storyboard.animatic import TimedAnimaticEngine
 from engines.storytelling.writers_room import AutonomousWritersRoom
 from engines.voice.studio import UrduHindiVoiceStudio
 from integrations.llm.router import PrivacyAwareLLMRouter
@@ -48,6 +49,7 @@ class AutonomousProductionPipeline:
         self.originality = OriginalityInspector()
         self.writers_room = AutonomousWritersRoom(self.llm, self.memory, self.originality)
         self.screenplay_engine = ScreenplayAndStoryboardEngine()
+        self.animatic_engine = TimedAnimaticEngine()
         self.voice_studio = UrduHindiVoiceStudio(strict_neural_only=strict_neural_tts)
         self.lipsync = UrduHindiLipSyncEngine()
         self.audio_master = AudioMasteringEngine()
@@ -98,10 +100,18 @@ class AutonomousProductionPipeline:
             self.sm.transition(job, ProductionState.STORY_QUALITY_REVIEW, "Inspecting originality & story quality")
             orig_report = story_data.get("originality_report", {"passed": True, "originality_score": 90.0})
 
-            # 5. SCREENPLAY & 6. STORYBOARD & 7-8. CHARACTER/ENV PREP
+            # 5. SCREENPLAY & 6. TIMED STORYBOARD / ANIMATIC & 7-8. CHARACTER/ENV PREP
             self.sm.transition(job, ProductionState.SCREENPLAY_GENERATION, "Building structured screenplay")
             screenplay = self.screenplay_engine.generate(job.job_id, story_data, req.language, winner.genre)
-            self.sm.transition(job, ProductionState.STORYBOARD_GENERATION, "Blocking shots & continuity")
+            animatic_report = self.animatic_engine.build_timed_animatic(
+                screenplay, target_duration_sec=req.target_duration_sec
+            )
+            self.sm.transition(
+                job,
+                ProductionState.STORYBOARD_GENERATION,
+                f"Timed animatic validated ({animatic_report['total_shots']} shots, est {animatic_report['total_duration_sec']}s)",
+                checkpoint_data={"animatic_summary": {k: v for k, v in animatic_report.items() if k != "shots"}},
+            )
             self.sm.transition(job, ProductionState.CHARACTER_PREPARATION, "Preparing 2D skeletal rigs")
             self.sm.transition(job, ProductionState.ENVIRONMENT_PREPARATION, "Preparing layered environments")
 
@@ -181,11 +191,24 @@ class AutonomousProductionPipeline:
                         line_wavs.append((wav_path, ln.pause_after_sec))
 
                         if not ln.is_narration:
-                            visemes.extend(
-                                self.lipsync.align_audio_to_visemes(
-                                    wav_path, ln.text_roman, ln.speaker_id, fps=req.target_fps, start_offset_sec=cursor_sec
+                            ph_ipa = str(meta.get("phonemes_ipa") or "") or None
+                            try:
+                                visemes.extend(
+                                    self.lipsync.align_audio_to_visemes(
+                                        wav_path,
+                                        ln.text_roman,
+                                        ln.speaker_id,
+                                        fps=req.target_fps,
+                                        start_offset_sec=cursor_sec,
+                                        kokoro_phonemes=ph_ipa,
+                                    )
                                 )
-                            )
+                            except TypeError:
+                                visemes.extend(
+                                    self.lipsync.align_audio_to_visemes(
+                                        wav_path, ln.text_roman, ln.speaker_id, fps=req.target_fps, start_offset_sec=cursor_sec
+                                    )
+                                )
                         cursor_sec += actual_dur + ln.pause_after_sec
 
                     scene.shot_duration_sec = round(max(3.0, cursor_sec + 0.4), 2)

@@ -98,11 +98,24 @@ def render_scene_remote(scene_payload: dict) -> dict:
             ln.duration_sec = dur
             line_wavs.append((wav_path, ln.pause_after_sec))
             if not ln.is_narration:
-                visemes.extend(
-                    lipsync.align_audio_to_visemes(
-                        wav_path, ln.text_roman, ln.speaker_id, fps=fps, start_offset_sec=cursor_sec
+                ph_ipa = str(meta.get("phonemes_ipa") or "") or None
+                try:
+                    visemes.extend(
+                        lipsync.align_audio_to_visemes(
+                            wav_path,
+                            ln.text_roman,
+                            ln.speaker_id,
+                            fps=fps,
+                            start_offset_sec=cursor_sec,
+                            kokoro_phonemes=ph_ipa,
+                        )
                     )
-                )
+                except TypeError:
+                    visemes.extend(
+                        lipsync.align_audio_to_visemes(
+                            wav_path, ln.text_roman, ln.speaker_id, fps=fps, start_offset_sec=cursor_sec
+                        )
+                    )
             cursor_sec += dur + ln.pause_after_sec
 
         scene.shot_duration_sec = round(max(3.0, cursor_sec + 0.4), 2)
