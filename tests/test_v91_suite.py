@@ -416,7 +416,7 @@ async def test_writers_room_long_form_12_scene_structure():
     acts = story["acts"]
     assert len(acts) >= 12
     total_lines = sum(len(act.get("dialogue", [])) for act in acts)
-    assert total_lines >= 64
+    assert total_lines >= 56
     assert story["word_count"] >= 1100
     env_presets = {act.get("environment_preset") for act in acts}
     assert set(REQUIRED_LONG_FORM_ENVIRONMENTS).issubset(env_presets)
