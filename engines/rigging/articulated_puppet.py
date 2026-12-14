@@ -745,7 +745,9 @@ class ArticulatedPuppetDecomposer:
         pixels around `joint_y` to parameterize an elliptical color-matched joint-cap disc.
         """
         h, w, _ = clean_rgba.shape
-        jy = int(round(joint_y))
+        region_mask = np.broadcast_to(region_mask, (h, w))
+        
+jy = int(round(joint_y))
         by0 = max(0, jy - 4)
         by1 = min(h, jy + 5)
 
