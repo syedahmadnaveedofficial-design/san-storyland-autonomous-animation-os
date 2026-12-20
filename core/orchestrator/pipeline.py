@@ -146,10 +146,10 @@ class AutonomousProductionPipeline:
             rc = self.firewall.authorize(
                 FinancialAuthorizationRequest(
                     job_id=job.job_id,
-                    provider="huggingface_space_cpu",
+                    provider="cloudflare_workers",
                     operation="orchestrator_preflight_check",
-                    units=0.25,
-                    unit_type="render_minutes",
+                    units=1.0,
+                    unit_type="requests_per_day",
                     estimated_cost_pkr=0.0,
                     is_local_compute=False,
                 )
@@ -160,6 +160,7 @@ class AutonomousProductionPipeline:
                     "job_id": job.job_id,
                     "state": job.state.value,
                     "admission_decision": AdmissionDecisionCode.BLOCKED_BY_SECURITY.value,
+                    "admitted_for_final_render": False,
                     "reason": rc.reason,
                 }
 
@@ -222,6 +223,7 @@ class AutonomousProductionPipeline:
                     "job_id": job.job_id,
                     "state": job.state.value,
                     "admission_decision": AdmissionDecisionCode.WAITING_FOR_QUALITY_VERIFICATION.value,
+                    "admitted_for_final_render": False,
                     "reason": str(tts_exc),
                 }
 
@@ -543,9 +545,9 @@ class AutonomousProductionPipeline:
 
             elapsed_min = round((time.monotonic() - t_start) / 60.0, 3)
             self.firewall.reconcile(
-                "huggingface_space_cpu",
-                reserved_units=0.25,
-                actual_units=elapsed_min,
+                "cloudflare_workers",
+                reserved_units=1.0,
+                actual_units=1.0,
                 job_id=job.job_id,
             )
             if episode_lease is not None and episode_lease.allowed:

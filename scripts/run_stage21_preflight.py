@@ -249,27 +249,47 @@ async def main() -> None:
     )
     vision_discovery = pipe.qa.discover_vision_qa_capability(probe_network=True)
 
+    pf_rec = res.get("preflight_record") or {}
+    gates_raw = pf_rec.get("gates") or {}
+    asset_raw = res.get("asset_manifest") or {}
+
+    sample_char_vision = {}
+    for _cid, cdict in (asset_raw.get("character_contracts") or {}).items():
+        if cdict.get("vision_inspection"):
+            sample_char_vision = cdict["vision_inspection"]
+            break
+    sample_env_vision = {}
+    for _sid, edict in (asset_raw.get("environment_contracts") or {}).items():
+        if edict.get("vision_inspection"):
+            sample_env_vision = edict["vision_inspection"]
+            break
+
     output = {
-        "job_id": res["job_id"],
-        "state": res["state"],
-        "admission_decision": res["admission_decision"],
-        "admitted_for_final_render": res["admitted_for_final_render"],
-        "shot_manifest_count": res["shot_manifest_count"],
+        "job_id": res.get("job_id"),
+        "state": res.get("state"),
+        "admission_decision": res.get("admission_decision"),
+        "admitted_for_final_render": bool(res.get("admitted_for_final_render", False)),
+        "reason": res.get("reason"),
+        "shot_manifest_count": res.get("shot_manifest_count", 0),
         "preflight_record": {
-            k: v for k, v in res["preflight_record"].items() if k != "gates"
+            k: v for k, v in pf_rec.items() if k != "gates"
         },
         "gates_summary": {
             gk: {
-                "status": gv["status"],
-                "blocking_decision": gv["blocking_decision"],
-                "summary": gv["summary"],
+                "status": gv.get("status"),
+                "blocking_decision": gv.get("blocking_decision"),
+                "summary": gv.get("summary"),
             }
-            for gk, gv in res["preflight_record"]["gates"].items()
+            for gk, gv in gates_raw.items()
         },
         "asset_manifest_summary": {
             k: v
-            for k, v in res["asset_manifest"].items()
+            for k, v in asset_raw.items()
             if k not in ("character_contracts", "environment_contracts")
+        },
+        "prerender_asset_vision_qa_samples": {
+            "sample_character_vision_qa": sample_char_vision,
+            "sample_environment_vision_qa": sample_env_vision,
         },
         "targeted_speech_and_viterbi_report": speech_probe_report,
         "rig_9_sequence_validation": {
