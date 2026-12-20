@@ -371,7 +371,7 @@ class IllustratedCharacterStudio:
                             "Authorization": f"Bearer {self.cf_token}",
                             "Content-Type": "application/json",
                         },
-                        json={"prompt": prompt, "steps": 4, "seed": deterministic_seed},
+                        json={"prompt": prompt, "steps": 4},
                     )
                     last_status = resp.status_code
                     if resp.status_code == 200:
@@ -389,6 +389,16 @@ class IllustratedCharacterStudio:
                             f"Cloudflare Workers AI daily Neuron quota exhausted (HTTP {resp.status_code})"
                         )
                         break
+                    else:
+                        err_snip = resp.text[:140].replace("\n", " ")
+                        if "quota" in err_snip.lower() or "neuron" in err_snip.lower() or "limit" in err_snip.lower():
+                            self._last_failure_reasons[key] = (
+                                f"Cloudflare Workers AI Neuron quota limit (HTTP {resp.status_code}): {err_snip}"
+                            )
+                            break
+                        self._last_failure_reasons[key] = (
+                            f"Cloudflare FLUX HTTP {resp.status_code}: {err_snip}"
+                        )
             except Exception as exc:
                 self._last_failure_reasons[key] = f"Network error: {type(exc).__name__}"
 
@@ -598,7 +608,9 @@ class IllustratedCharacterStudio:
                 model_id="TraditionalCharacterStudio" if allow_internal_placeholder else self.MODEL_ID,
                 source_type="internal_test_placeholder" if allow_internal_placeholder else "generated_remote",
             ),
-            artwork_type="primitive_vector_placeholder",
+            artwork_type=(
+                "primitive_vector_placeholder" if allow_internal_placeholder else "unavailable"
+            ),
             rig_compatibility={"parts_count": 14, "rig_verified": allow_internal_placeholder},
             alpha_mask_integrity={"alpha_valid": False},
             canonical_proportions={

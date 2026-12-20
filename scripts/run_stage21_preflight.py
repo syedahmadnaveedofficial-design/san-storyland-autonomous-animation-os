@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -147,13 +148,14 @@ def run_live_distributed_d1_lease_probe(fw: ZeroCostFinancialFirewall) -> dict[s
          (verifying idempotent_replay == True and zero double charge), and immediately
          releases it with 0.0 actual consumption so $0.00 is consumed!
     """
+    run_nonce = uuid.uuid4().hex[:8]
     denied_ep = fw.estimate_and_reserve_episode(
         num_scenes=12,
         provider="modal_free_burst",
-        job_id="preflight_probe_12sc",
-        idempotency_key="preflight_12sc_over_budget_check",
+        job_id=f"preflight_probe_12sc_{run_nonce}",
+        idempotency_key=f"preflight_12sc_over_budget_{run_nonce}",
     )
-    lease_key = "preflight_atomic_idempotency_probe_v91"
+    lease_key = f"preflight_atomic_idempotency_probe_{run_nonce}"
     r1 = fw.reserve_distributed_lease(
         provider="modal_free_burst",
         operation="distributed_d1_probe",
@@ -254,12 +256,34 @@ async def main() -> None:
     asset_raw = res.get("asset_manifest") or {}
 
     sample_char_vision = {}
+    sample_char_contract = {}
     for _cid, cdict in (asset_raw.get("character_contracts") or {}).items():
+        if not sample_char_contract:
+            sample_char_contract = {
+                "character_id": cdict.get("character_id"),
+                "character_name": cdict.get("character_name"),
+                "quality_status": cdict.get("quality_status"),
+                "artwork_type": cdict.get("artwork_type"),
+                "content_sha256": cdict.get("content_sha256"),
+                "cas_storage_key": cdict.get("cas_storage_key"),
+                "rejection_reason": cdict.get("rejection_reason"),
+            }
         if cdict.get("vision_inspection"):
             sample_char_vision = cdict["vision_inspection"]
             break
     sample_env_vision = {}
+    sample_env_contract = {}
     for _sid, edict in (asset_raw.get("environment_contracts") or {}).items():
+        if not sample_env_contract:
+            sample_env_contract = {
+                "location_id": edict.get("location_id"),
+                "preset": edict.get("preset"),
+                "quality_status": edict.get("quality_status"),
+                "artwork_type": edict.get("artwork_type"),
+                "content_sha256": edict.get("content_sha256"),
+                "cas_storage_key": edict.get("cas_storage_key"),
+                "rejection_reason": edict.get("rejection_reason"),
+            }
         if edict.get("vision_inspection"):
             sample_env_vision = edict["vision_inspection"]
             break
@@ -288,6 +312,8 @@ async def main() -> None:
             if k not in ("character_contracts", "environment_contracts")
         },
         "prerender_asset_vision_qa_samples": {
+            "sample_character_contract": sample_char_contract,
+            "sample_environment_contract": sample_env_contract,
             "sample_character_vision_qa": sample_char_vision,
             "sample_environment_vision_qa": sample_env_vision,
         },

@@ -1187,8 +1187,9 @@ class AutonomousWritersRoom:
         so new non-chai topics generalize cleanly across workshops, schools, havelis,
         riverbanks, sweet shops, and courtyards.
         """
+        import re as _re
         blob = f"{concept.title} {concept.hook} {concept.protagonist}".lower()
-        if "chai" in blob or "kareem" in blob:
+        if _re.search(r"\b(chai|tea|kareem)\b", blob):
             return cls._build_structured_original_story(concept, language, target_duration_sec)
 
         chars = [

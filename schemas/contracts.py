@@ -79,7 +79,9 @@ class CharacterAssetContract(BaseModel):
     content_sha256: str | None = None
     provenance: AssetProvenanceRecord
     licensing: AssetLicenseRecord = Field(default_factory=AssetLicenseRecord)
-    artwork_type: Literal["illustrated_2d_hand_drawn", "primitive_vector_placeholder"]
+    artwork_type: Literal[
+        "illustrated_2d_hand_drawn", "primitive_vector_placeholder", "unavailable"
+    ]
     rig_compatibility: dict[str, Any] = Field(default_factory=dict)
     alpha_mask_integrity: dict[str, Any] = Field(default_factory=dict)
     canonical_proportions: dict[str, Any] = Field(default_factory=dict)
@@ -103,7 +105,9 @@ class EnvironmentAssetContract(BaseModel):
     content_sha256: str | None = None
     provenance: AssetProvenanceRecord
     licensing: AssetLicenseRecord = Field(default_factory=AssetLicenseRecord)
-    artwork_type: Literal["illustrated_2d_layered", "primitive_vector_placeholder"]
+    artwork_type: Literal[
+        "illustrated_2d_layered", "primitive_vector_placeholder", "unavailable"
+    ]
     ground_plane_metadata: dict[str, Any] = Field(default_factory=dict)
     layer_metadata: dict[str, Any] = Field(default_factory=dict)
     lighting_metadata: dict[str, Any] = Field(default_factory=dict)
