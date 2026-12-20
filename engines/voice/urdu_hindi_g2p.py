@@ -175,22 +175,24 @@ class UrduHindiG2PProcessor:
         cleaned = re.sub(r"\s+", " ", cleaned).strip()
         return cleaned
 
+    IPA_TO_VISEME: dict[str, str] = {
+        "a": "AA", "ɑ": "AA", "ə": "AA", "ɐ": "AA", "ʌ": "AA", "æ": "AA", "ɦ": "AA", "h": "AA",
+        "i": "EE", "ɪ": "EE", "e": "EE", "ɛ": "EE", "j": "EE", "y": "EE",
+        "u": "OO", "ʊ": "OO", "w": "OO", "ʋ": "FV",
+        "o": "OH", "ɔ": "OH",
+        "m": "MBP", "b": "MBP", "p": "MBP",
+        "f": "FV", "v": "FV",
+        "t": "TDNL", "d": "TDNL", "ʈ": "TDNL", "ɖ": "TDNL", "n": "TDNL", "ɳ": "TDNL", "l": "TDNL",
+        "k": "KG", "ɡ": "KG", "g": "KG", "q": "KG", "x": "KG", "ɣ": "KG", "ŋ": "KG",
+        "s": "SH", "z": "SH", "ʃ": "SH", "ʂ": "SH", "ʒ": "SH",
+        "tʃ": "CH", "dʒ": "CH", "c": "CH", "ɟ": "CH",
+        "r": "R", "ɾ": "R", "ɽ": "R",
+    }
+
     @classmethod
     def to_phoneme_viseme_tokens(cls, text: str) -> list[str]:
         """Maps IPA (from Kokoro ps) or Devanagari/Roman text to canonical 12-viseme tokens."""
-        ipa_map = {
-            "a": "AA", "ɑ": "AA", "ə": "AA", "ɐ": "AA", "ʌ": "AA", "æ": "AA", "ɦ": "AA", "h": "AA",
-            "i": "EE", "ɪ": "EE", "e": "EE", "ɛ": "EE", "j": "EE", "y": "EE",
-            "u": "OO", "ʊ": "OO", "w": "OO", "ʋ": "FV",
-            "o": "OH", "ɔ": "OH",
-            "m": "MBP", "b": "MBP", "p": "MBP",
-            "f": "FV", "v": "FV",
-            "t": "TDNL", "d": "TDNL", "ʈ": "TDNL", "ɖ": "TDNL", "n": "TDNL", "ɳ": "TDNL", "l": "TDNL",
-            "k": "KG", "ɡ": "KG", "g": "KG", "q": "KG", "x": "KG", "ɣ": "KG", "ŋ": "KG",
-            "s": "SH", "z": "SH", "ʃ": "SH", "ʂ": "SH", "ʒ": "SH",
-            "tʃ": "CH", "dʒ": "CH", "c": "CH", "ɟ": "CH",
-            "r": "R", "ɾ": "R", "ɽ": "R",
-        }
+        ipa_map = cls.IPA_TO_VISEME
         tokens: list[str] = []
         s = text.strip()
         i = 0

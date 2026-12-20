@@ -121,7 +121,7 @@ class UrduHindiLipSyncEngine:
         from engines.voice.urdu_hindi_g2p import UrduHindiG2PProcessor
 
         pairs: list[tuple[str, str]] = []
-        s = ipa_str.strip()
+        s = ipa_str.strip().lower()
         i = 0
         while i < len(s):
             if s[i].isspace() or s[i] in "ˈˌː.।,!?-":

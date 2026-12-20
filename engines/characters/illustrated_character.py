@@ -309,7 +309,7 @@ class IllustratedCharacterStudio:
         out_png = self.cache_dir / f"char_{key}.png"
 
         # 1. Local verified file hit
-        if out_png.exists() and out_png.stat().st_size > 4_000:
+        if out_png.exists() and out_png.stat().st_size > 512:
             self._last_failure_reasons.pop(key, None)
             return out_png
 
@@ -327,7 +327,7 @@ class IllustratedCharacterStudio:
         if b2 is not None:
             try:
                 b2.download_private_file(b2_legacy_key, out_png)
-                if out_png.exists() and out_png.stat().st_size > 4_000:
+                if out_png.exists() and out_png.stat().st_size > 512:
                     self._last_failure_reasons.pop(key, None)
                     return out_png
             except Exception:

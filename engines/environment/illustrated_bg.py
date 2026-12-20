@@ -204,7 +204,7 @@ class IllustratedBackgroundGenerator:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         key = self.compute_environment_key(preset, location, time_of_day, weather, width, height)
         out_png = self.cache_dir / f"bg_{key}.png"
-        if out_png.exists() and out_png.stat().st_size > 20_000:
+        if out_png.exists() and out_png.stat().st_size > 4_000:
             self._last_failure_reasons.pop(key, None)
             return out_png
 
@@ -222,7 +222,7 @@ class IllustratedBackgroundGenerator:
         if b2 is not None:
             try:
                 b2.download_private_file(b2_key, out_png)
-                if out_png.exists() and out_png.stat().st_size > 20_000:
+                if out_png.exists() and out_png.stat().st_size > 4_000:
                     self._last_failure_reasons.pop(key, None)
                     return out_png
             except Exception:
