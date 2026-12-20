@@ -135,6 +135,7 @@ def render_scene_remote(scene_payload: dict) -> dict:
             height=height,
             fps=fps,
             job_id=job_id,
+            allow_internal_placeholder=False,
         )
 
         b2_key = f"jobs/{job_id}/scenes/{scene.scene_id}.mp4"

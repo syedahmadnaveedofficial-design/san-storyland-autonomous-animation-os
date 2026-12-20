@@ -43,8 +43,8 @@ class IndependentQualityAssurance:
     MIN_TEMPORAL_MOTION_DIFF = 1.5
     MAX_TRUE_PEAK_DBTP = -1.0
     FULL_LENGTH_TARGET_THRESHOLD_SEC = 540.0
-    FULL_LENGTH_MIN_ACTUAL_SEC = 520.0
-    FULL_LENGTH_MAX_ACTUAL_SEC = 620.0
+    FULL_LENGTH_MIN_ACTUAL_SEC = 540.0
+    FULL_LENGTH_MAX_ACTUAL_SEC = 600.0
 
     BLACK_FRAME_LUMA_THRESHOLD = 6.0
     FADE_BOUNDARY_SEC = 0.5
@@ -1173,6 +1173,137 @@ class IndependentQualityAssurance:
 
         return None, "; ".join(errors) or "Groq Vision unavailable"
 
+    def discover_vision_qa_capability(self, probe_network: bool = False) -> dict[str, Any]:
+        """
+        Step 15: Dynamic Multimodal Vision QA Capability & Eligibility Discovery.
+        Never assumes permanent hardcoded model availability; inspects configured free-tier,
+        commercially eligible providers and optionally probes live model catalogs.
+        """
+        cf_account_id = get_secret("CLOUDFLARE_ACCOUNT_ID") or get_secret("CF_ACCOUNT_ID")
+        cf_api_token = get_secret("CLOUDFLARE_API_TOKEN") or get_secret("CF_API_TOKEN")
+        openrouter_key = get_secret("OPENROUTER_API_KEY")
+        gemini_key = get_secret("GEMINI_API_KEY")
+        groq_key = get_secret("GROQ_API_KEY")
+
+        candidates: list[dict[str, Any]] = []
+        if cf_account_id and cf_api_token:
+            candidates.append(
+                {
+                    "provider": "cloudflare_workers_ai",
+                    "model_id": self.CF_VISION_MODEL,
+                    "image_input": True,
+                    "free_tier_eligible": True,
+                    "commercial_eligible": True,
+                }
+            )
+        if groq_key:
+            discovered_groq: list[str] = []
+            if probe_network:
+                try:
+                    with httpx.Client(timeout=8.0) as client:
+                        r = client.get(
+                            "https://api.groq.com/openai/v1/models",
+                            headers={"Authorization": f"Bearer {groq_key}"},
+                        )
+                        if r.status_code == 200:
+                            for m in r.json().get("data", []):
+                                mid = str(m.get("id", ""))
+                                low = mid.lower()
+                                if any(k in low for k in ("vision", "vl", "llava", "scout", "maverick", "qwen3.8", "pixtral")):
+                                    discovered_groq.append(mid)
+                except Exception:
+                    pass
+            candidates.append(
+                {
+                    "provider": "groq",
+                    "discovered_models": discovered_groq or ["dynamic:/openai/v1/models"],
+                    "image_input": True,
+                    "free_tier_eligible": True,
+                    "commercial_eligible": True,
+                }
+            )
+        if openrouter_key:
+            candidates.append(
+                {
+                    "provider": "openrouter_free",
+                    "discovered_models": ["dynamic:/api/v1/models(:free+image)"],
+                    "image_input": True,
+                    "free_tier_eligible": True,
+                    "commercial_eligible": True,
+                }
+            )
+        if gemini_key:
+            candidates.append(
+                {
+                    "provider": "gemini_free",
+                    "discovered_models": ["dynamic:/v1beta/models"],
+                    "image_input": True,
+                    "free_tier_eligible": True,
+                    "commercial_eligible": True,
+                }
+            )
+
+        operational = len(candidates) > 0
+        return {
+            "operational": operational,
+            "eligible_providers_count": len(candidates),
+            "providers": candidates,
+            "reason": (
+                f"{len(candidates)} dynamic multimodal Vision QA provider(s) ready."
+                if operational
+                else "No Vision QA provider credentials configured (UNVERIFIED)."
+            ),
+        }
+
+    def inspect_asset_before_render(
+        self, png_path: Path, asset_kind: str = "character"
+    ) -> dict[str, Any]:
+        """
+        Step 15: Pre-render Vision QA inspection for character sprites (Gate C) and
+        environment backgrounds (Gate D) before committing expensive rendering budget.
+        """
+        if not png_path.exists() or png_path.stat().st_size < 1000:
+            return {"vision_checked": False, "vision_gate_status": "UNVERIFIED", "notes": "Missing PNG"}
+
+        cf_account_id = get_secret("CLOUDFLARE_ACCOUNT_ID") or get_secret("CF_ACCOUNT_ID")
+        cf_api_token = get_secret("CLOUDFLARE_API_TOKEN") or get_secret("CF_API_TOKEN")
+        openrouter_key = get_secret("OPENROUTER_API_KEY")
+        gemini_key = get_secret("GEMINI_API_KEY")
+        groq_key = get_secret("GROQ_API_KEY")
+
+        if not ((cf_account_id and cf_api_token) or openrouter_key or gemini_key or groq_key):
+            return {"vision_checked": False, "vision_gate_status": "UNVERIFIED", "notes": "No vision keys"}
+
+        raw_bytes = png_path.read_bytes()
+        b64_images = [base64.b64encode(raw_bytes).decode("ascii")]
+        rubric = (
+            f"You are an independent Animation Art Director pre-inspecting a {asset_kind} asset "
+            "for a traditional South Asian 2D hand-illustrated cartoon (Autodraft style). "
+            "Reject flat primitive rectangles/stick figures, broken anatomy, or photorealistic 3D CGI. "
+            'Return ONLY JSON: {"background_craft": int, "character_craft": int, "anatomical_quality": int, '
+            '"style_cohesion": int, "overall_visual_score": int, "primitive_geometric_detected": bool, '
+            '"critical_defect": bool, "critique": str}'
+        )
+        if cf_account_id and cf_api_token:
+            parsed, _ = self._call_cloudflare_vision(
+                cf_account_id, cf_api_token, rubric, [raw_bytes], b64_images
+            )
+            if parsed is not None:
+                return parsed
+        if groq_key:
+            parsed, _ = self._call_groq_vision(groq_key, rubric, b64_images)
+            if parsed is not None:
+                return parsed
+        if openrouter_key:
+            parsed, _ = self._call_openrouter_vision(openrouter_key, rubric, b64_images)
+            if parsed is not None:
+                return parsed
+        if gemini_key:
+            parsed, _, _ = self._call_gemini_vision(gemini_key, rubric, b64_images)
+            if parsed is not None:
+                return parsed
+        return {"vision_checked": False, "vision_gate_status": "UNVERIFIED"}
+
     def inspect_keyframes_with_vision(self, mp4_path: Path, duration_sec: float) -> dict[str, Any]:
         """
         Extracts 2 representative keyframes and evaluates them against the Autodraft
@@ -1243,13 +1374,24 @@ class IndependentQualityAssurance:
                 }
 
             rubric = (
-                "You are an independent Animation Quality Director inspecting keyframes from a traditional "
-                "South Asian 2D cartoon (Autodraft style). Score STRICTLY from 0 to 100 on:\n"
-                "1. background_craft (detailed illustrated South Asian environment vs flat primitive rectangles)\n"
-                "2. character_craft (sculpted cartoon proportions, expressive eyes/face, South Asian clothing vs primitive stick/circle figures)\n"
-                "3. style_cohesion (traditional 2D cartoon look, no photorealistic AI artifacts, no floating objects)\n"
-                'Return ONLY JSON: {"background_craft": int, "character_craft": int, "style_cohesion": int, '
-                '"overall_visual_score": int, "primitive_geometric_detected": bool, "critique": str}'
+                "You are an independent Animation Quality Director inspecting temporal sequence keyframes from a traditional "
+                "South Asian 2D cartoon (Autodraft style). Score STRICTLY from 0 to 100 across all 10 artistic criteria:\n"
+                "1. character_craft (detailed hand-illustrated South Asian cartoon characters vs primitive geometric puppets)\n"
+                "2. background_craft (rich layered illustrated South Asian environment vs flat geometric shapes)\n"
+                "3. anatomical_quality (connected limbs, natural proportions, clean silhouettes)\n"
+                "4. identity_consistency (consistent face, clothing, and scale across shots)\n"
+                "5. natural_movement (articulated acting poses vs stiff frozen stickers)\n"
+                "6. style_cohesion (unified 2D storybook outline & palette, no photorealistic AI or 3D CGI)\n"
+                "7. cinematic_composition (motivated framing, depth, contact shadows)\n"
+                "8. emotional_acting (expressive eyes, face, posture)\n"
+                "9. prop_interaction (grounded physical tool/cup/prop handling, no floating objects)\n"
+                "10. professional_appearance (broadcast-ready traditional South Asian 2D cartoon standard)\n"
+                "Reference Calibration: Primitive flat rectangles/circles MUST score <= 50 and set primitive_geometric_detected=true & critical_defect=true.\n"
+                'Return ONLY JSON: {"background_craft": int, "character_craft": int, "anatomical_quality": int, '
+                '"identity_consistency": int, "natural_movement": int, "style_cohesion": int, '
+                '"cinematic_composition": int, "emotional_acting": int, "prop_interaction": int, '
+                '"professional_appearance": int, "overall_visual_score": int, '
+                '"primitive_geometric_detected": bool, "critical_defect": bool, "critique": str}'
             )
 
             errors: list[str] = []
@@ -1491,7 +1633,7 @@ class IndependentQualityAssurance:
                             f"Full-length production duration {probe['duration_sec']}s < "
                             f"{self.FULL_LENGTH_MIN_ACTUAL_SEC:.0f}s (target {effective_target_sec:.0f}s)."
                         ),
-                        remediation_hint="Expand scene durations and dialogue pacing to achieve 9-10 minute runtime (520s-620s).",
+                        remediation_hint="Expand meaningful narrative beats to achieve strict 9-10 minute runtime (540s-600s).",
                     )
                 )
             elif probe["duration_sec"] > self.FULL_LENGTH_MAX_ACTUAL_SEC:
@@ -1506,7 +1648,7 @@ class IndependentQualityAssurance:
                             f"Full-length production duration {probe['duration_sec']}s > "
                             f"{self.FULL_LENGTH_MAX_ACTUAL_SEC:.0f}s upper bound (target {effective_target_sec:.0f}s)."
                         ),
-                        remediation_hint="Tighten scene durations and dialogue pauses to stay within 9-10 minute runtime (520s-620s).",
+                        remediation_hint="Tighten redundant exposition and pauses to stay within strict 9-10 minute runtime (540s-600s).",
                     )
                 )
 
@@ -1525,16 +1667,29 @@ class IndependentQualityAssurance:
         vision_gate_status: str
         if vision_res.get("vision_checked") and vision_res.get("overall_visual_score") is not None:
             visual_score = float(vision_res["overall_visual_score"])
-            if vision_res.get("primitive_geometric_detected") or visual_score < 70.0:
+            bg_sub = float(vision_res.get("background_craft", visual_score))
+            ch_sub = float(vision_res.get("character_craft", visual_score))
+            anat_sub = float(vision_res.get("anatomical_quality", visual_score))
+            critical_veto = bool(
+                vision_res.get("primitive_geometric_detected")
+                or vision_res.get("critical_defect")
+                or bg_sub < 68.0
+                or ch_sub < 68.0
+                or anat_sub < 65.0
+            )
+            if critical_veto or visual_score < 72.0:
                 vision_gate_status = "FAILED"
                 defects.append(
                     QualityDefect(
                         defect_id=f"def_{uuid.uuid4().hex[:6]}",
                         dimension="visual_animation",
-                        severity="major" if visual_score >= 60.0 else "critical",
+                        severity="critical" if critical_veto else "major",
                         target_component="renderer",
-                        description=f"Vision QA flagged visual quality ({visual_score}/100): {vision_res.get('critique', '')}",
-                        remediation_hint="Upgrade illustrated backgrounds and character detail.",
+                        description=(
+                            f"Vision QA vetoed visual quality (score={visual_score}/100, bg={bg_sub}, "
+                            f"char={ch_sub}, critical_veto={critical_veto}): {vision_res.get('critique', '')}"
+                        ),
+                        remediation_hint="Replace rejected/placeholder artwork with approved CAS illustrated assets.",
                     )
                 )
             else:

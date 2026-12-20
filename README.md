@@ -1,24 +1,13 @@
 # SAN Storyland Autonomous Animation Intelligence OS V9.1
 
-Public source repository for **SAN Storyland Autonomous Animation Intelligence OS V9.1** — a completely remote, strictly zero-cost (PKR 0) autonomous traditional South Asian 2D cartoon production studio.
+Public source repository for **SAN Storyland Autonomous Animation Intelligence OS V9.1** — a 100% remote, strictly zero-cost (`PKR 0.00`) autonomous traditional South Asian 2D cartoon production studio.
 
-## Core Principles
-- **AI-Powered, Not AI-Looking**: Traditional Autodraft-inspired 2D skeletal vector animation, clean outlines, expressive facial acting, layered South Asian villages/kitchens/bazaars, and dedicated food animation — never generative AI video morphing or static slideshows.
-- **Story-First**: 25-role virtual writers' room, 3–5 concept tournament, originality inspection, cultural authenticity, and natural Urdu/Hindi dialogue.
-- **Quality-First**: Independent 3-dimension QA (Storytelling, Visual/Animation, Voice/Audio), native 1920×1080 @ 60 FPS (H.264 Rec.709), EBU R128 −14 LUFS / −1 dBTP stereo mastering, and bounded autonomous self-healing.
-- **Remote-Only & Zero-Cost**: Fail-closed PKR 0 Financial Firewall, zero local compute/storage, isolated Cloudflare Workers/Pages/D1 control plane, hardened remote CPU worker, and private Backblaze B2 / Hugging Face dataset storage.
-
-## Repository Layout
-- `apps/api/` — Cloudflare Worker API, D1 persistence, signed B2 delivery, owner auth
-- `apps/dashboard/` — Private Owner Command Center (React + Vite + Cloudflare Pages)
-- `core/` — 24-state production orchestrator, scheduler, private creative memory, resource manager
-- `engines/` — Storytelling, screenplay, storyboard, 2D character/rigging/animation, environment, food animation, camera director, Urdu/Hindi voice, lip-sync, audio mastering, native 1080p60 vector renderer, editing, originality, continuity, QA, and self-healing recovery
-- `integrations/` — GroqCloud/OpenRouter/privacy-gated Gemini routers, neural TTS adapters, Backblaze B2 & HF private storage, remote compute adapters
-- `worker/` — Hardened FastAPI Docker render/TTS worker with HMAC auth, replay protection, rate limiting, and kill switch
-- `security/` — Fail-closed PKR 0 financial firewall, authentication, secret redaction, audit logging
-- `database/migrations/` — Cloudflare D1 SQL migrations
-- `schemas/` — Validated Pydantic v2 & JSON Schema contracts
-- `tests/` — Automated unit, integration, security, firewall, animation, audio, and rendering tests
+## Core Engineering & Quality-by-Design Architecture
+- **Preventive 9-Gate Admission Control (`core/orchestrator/admission_control.py`)**: Enforces mandatory pre-render Gates `A` (Story) → `B` (Speech & Viterbi Alignment) → `C` (Character Asset Contracts) → `D` (Environment Asset Contracts) → `E` (14-Part Rig & Prop Validation) → `F` (Waveform-Timed `540s–600s` Animatic) → `G` (Distributed Financial Lease) → `H` (Durable Shot-Level Production) → `I` (3-Dimension Final QA). Expensive rendering never starts if any mandatory prerequisite fails.
+- **Design-by-Contract Assets & Private SHA-256 CAS (`schemas/contracts.py`, `core/memory/asset_cache.py`)**: Every character and environment asset carries provenance, `Apache-2.0` licensing, rig/ground-plane/lighting metadata, and explicit status (`PROFESSIONAL_APPROVED`, `PENDING_INSPECTION`, `REJECTED`, `INTERNAL_PLACEHOLDER`, `UNAVAILABLE`). Primitive geometric placeholders are strictly refused at the production renderer entry point (`Native60FPSVectorRenderer.render_scene`).
+- **Distributed Transactional Financial Firewall (`security/financial_firewall/firewall.py`, `apps/api/src/index.ts`)**: Enforces `PKR 0.00` spend and the immutable `MODAL_MAX_SPEND_USD=0.80` ceiling (`$0.20` protected safety reserve) across independent remote containers via Cloudflare D1 conditional SQL leases (`distributed_provider_ledger` & `distributed_budget_leases`) with idempotency keys, TTL lease expiry, crash recovery, reconciliation, and emergency revocation.
+- **14-Part Articulated Rig & 5-Phase Physical Props (`engines/rigging/`, `engines/food/prop_interaction.py`)**: Contour-aware 14-segment puppet decomposition with hidden-joint capsules, analytical 2-bone IK, ground-locked feet, and 11 cel-shaded South Asian food & carpenter woodworking props (`measuring_scale`, `marking_chalk`, `hand_plane_randa`, `hand_saw_aari`, `wooden_beam_joint`, `waqf_scroll`, `brass_kettle`, `clay_kulhad`, `wooden_spoon`, `brass_tiffin`, `coin_pouch`).
+- **Devanagari G2P + Kokoro-82M + Monotonic Viterbi Forced Alignment (`engines/voice/`, `engines/lipsync/aligner.py`)**: Converts Urdu Nastaliq, Roman Hindustani, and Hindi into pure Devanagari, captures exact IPA phonemes, and runs monotonic Viterbi dynamic-programming forced acoustic alignment with explicit phoneme boundary timestamps, confidence scores, silence intervals, and speaker-locked 12-viseme coarticulation, mastered to `-14 LUFS` and `≤ -1.0 dBTP` (48 kHz stereo).
 
 ## License
-Apache License 2.0 — see [LICENSE](LICENSE). All private stories, credentials, creative memory, and rendered videos are strictly excluded from this public repository.
+Apache License 2.0 — see [LICENSE](LICENSE). All private stories, credentials, creative memory, CAS assets, and rendered videos are strictly excluded from this public repository.

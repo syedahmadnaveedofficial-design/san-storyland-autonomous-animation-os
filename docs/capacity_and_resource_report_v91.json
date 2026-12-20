@@ -1,0 +1,52 @@
+{
+  "project": "SAN Storyland Autonomous Animation Intelligence OS V9.1",
+  "report_timestamp": "2026-12-20T14:50:00+05:00",
+  "financial_expenditure_pkr": 0.0,
+  "financial_expenditure_usd": 0.0,
+  "modal_hard_cap_usd": 0.80,
+  "capacity_breakdown": {
+    "current_available_production_capacity": {
+      "modal_remaining_authorized_budget_usd": 0.10,
+      "modal_protected_safety_reserve_usd": 0.20,
+      "modal_remaining_total_credit_usd": 0.30,
+      "immediately_renderable_full_10min_episodes_under_0_80_cap": 0,
+      "immediately_renderable_video_minutes_under_0_80_cap": 6.2,
+      "notes": "Under strict MODAL_MAX_SPEND_USD=0.80 with $0.70 consumed, $0.10 authorized budget remains (~6.2 video minutes), which is below the ~$0.15-$0.185 required for a complete 9-10 minute 1080p60 episode. Admission Control cleanly pauses full-episode rendering (WAITING_FOR_AUTHORIZED_BUDGET) to protect the $0.20 safety reserve."
+    },
+    "measured_cost_per_video_minute": {
+      "modal_2vcpu_4gb_parallel_render_usd_per_video_min": 0.016,
+      "full_9_5_min_episode_measured_usd": 0.155,
+      "full_9_5_min_episode_worst_case_reservation_usd": 0.185,
+      "cloudflare_flux_new_episode_uncached_neurons": 2550,
+      "cloudflare_flux_cas_cached_recurring_episode_neurons": 450,
+      "backblaze_b2_storage_per_episode_gib": 0.13
+    },
+    "verified_recurring_free_capacity": {
+      "cloudflare_workers_control_plane_req_per_day": 100000,
+      "cloudflare_d1_transactional_writes_per_day": 100000,
+      "cloudflare_workers_ai_neurons_per_day": 10000,
+      "cloudflare_illustrated_episodes_per_day_capacity": "3-4 uncached episodes/day (or 15+ CAS-cached episodes/day) for illustration & Vision QA",
+      "groq_openrouter_gemini_llm_scripts_per_day": "25+ full 12-scene screenplays/day",
+      "backblaze_b2_free_private_storage_gb": "10 GB free permanent tier (~70 stored 1080p60 episodes; older episodes archivable to 100 GB Hugging Face private dataset)",
+      "verified_recurring_zero_card_pixel_rendering_minutes_per_month": 0.0,
+      "notes": "Hugging Face Docker/Gradio Spaces now return HTTP 402 Payment Required without a paid PRO subscription. GitHub Codespaces (120 core-hours/mo = 60 runtime hours on 2-core) and GitHub Actions are CI/development tools and are NOT misused as recurring production rendering farms per provider ToS and Step 19."
+    },
+    "unverified_promotional_credit": {
+      "modal_starter_no_card_credit_usd": 1.00,
+      "consumed_usd": 0.70,
+      "remaining_usd": 0.30,
+      "monthly_renewal_verified": false,
+      "if_renewed_monthly_video_minutes_under_0_80_cap": "48-52 minutes/month (~5 full 9-10 min episodes/month)",
+      "notes": "Modal advertises $30/mo starter credit, of which $29 is locked behind payment card verification (prohibited) and $1.00 was granted without a card. Automatic monthly renewal of the $1.00 no-card allowance has NOT been independently observed across a billing cycle rollover and is therefore classified as unverified promotional credit."
+    },
+    "remaining_resource_gap_vs_long_term_target": {
+      "original_long_term_target": "60 video minutes per day (~1,800 video minutes per month)",
+      "required_compute_equivalent_usd_per_month": 28.80,
+      "gap_under_strict_no_card_pkr_0_constraint": "100% of recurring 60 min/day pixel-rendering compute remains blocked by the absence of any ToS-compliant, zero-card, recurring ~30 CPU-hours/day free serverless compute provider.",
+      "blocked_long_term_objectives": [
+        "60 video minutes per day autonomous rendering throughput under zero-card PKR 0 constraints",
+        "Final new Stage F full-length 9-10 minute episode render while MODAL_MAX_SPEND_USD=0.80 leaves $0.10 authorized (< $0.185 12-scene reservation)"
+      ]
+    }
+  }
+}

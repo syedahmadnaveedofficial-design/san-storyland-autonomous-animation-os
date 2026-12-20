@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from typing import Any
 
@@ -53,7 +52,6 @@ def _require_hmac(
 
 @app.get("/")
 async def public_health() -> dict[str, str]:
-    # Public Space root exposes ZERO private data, ZERO stories, ZERO credentials
     return {"service": "san-storyland-render-worker", "version": "9.1.0", "status": "ok"}
 
 
@@ -84,10 +82,53 @@ async def worker_status(
 ) -> dict[str, Any]:
     _require_hmac(request, b"", x_storyland_timestamp, x_storyland_nonce, x_storyland_signature)
     return {
-        "worker": "huggingface_space_cpu",
+        "worker": "san-storyland-render-worker-v9",
         "firewall": firewall.get_summary(),
         "active_jobs_count": len(_active_jobs),
     }
+
+
+@app.post("/api/v1/preflight")
+async def preflight_admission_check(
+    request: Request,
+    x_storyland_timestamp: str | None = Header(default=None),
+    x_storyland_nonce: str | None = Header(default=None),
+    x_storyland_signature: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """
+    Step 21: HMAC-authenticated Preflight Admission Check.
+    Evaluates Gates A-G, asset contracts, 540-600s waveform duration, Vision QA readiness,
+    and distributed financial budget WITHOUT launching expensive pixel rendering.
+    """
+    raw = await request.body()
+    _require_hmac(request, raw, x_storyland_timestamp, x_storyland_nonce, x_storyland_signature)
+    if firewall.kill_switch_active:
+        raise HTTPException(status_code=503, detail="Emergency kill switch is active.")
+
+    payload = await request.json()
+    job_id = str(payload.get("job_id") or f"preflight_{uuid.uuid4().hex[:8]}")
+    req_fields = {
+        k: v
+        for k, v in payload.items()
+        if k in {"topic", "language", "genre", "target_duration_sec", "target_fps", "width", "height"}
+    }
+    req = JobCreateRequest(**req_fields)
+    job = ProductionJobRecord(
+        job_id=job_id,
+        topic=req.topic,
+        language=req.language.value,
+        genre=req.genre,
+        target_duration_sec=req.target_duration_sec,
+        target_fps=req.target_fps,
+        resolution=f"{req.width}x{req.height}",
+    )
+    return await pipeline.execute_job(
+        job,
+        req,
+        upload_to_private_storage=bool(payload.get("upload_manifests", False)),
+        preflight_only=True,
+        require_parallel_modal_budget=True,
+    )
 
 
 @app.post("/api/v1/produce")
@@ -105,7 +146,13 @@ async def produce_video(
 
     payload = await request.json()
     job_id = str(payload.get("job_id") or f"job_{uuid.uuid4().hex[:10]}")
-    req = JobCreateRequest(**{k: v for k, v in payload.items() if k != "job_id"})
+    preflight_only = bool(payload.get("preflight_only", False))
+    req_fields = {
+        k: v
+        for k, v in payload.items()
+        if k in {"topic", "language", "genre", "target_duration_sec", "target_fps", "width", "height"}
+    }
+    req = JobCreateRequest(**req_fields)
 
     if _concurrency_lock.locked():
         raise HTTPException(status_code=429, detail="Worker busy: concurrency limit (1) reached.")
@@ -122,7 +169,13 @@ async def produce_video(
         )
         _active_jobs[job_id] = {"state": job.state.value}
         try:
-            result = await pipeline.execute_job(job, req, upload_to_private_storage=True)
+            result = await pipeline.execute_job(
+                job,
+                req,
+                upload_to_private_storage=True,
+                preflight_only=preflight_only,
+                require_parallel_modal_budget=True,
+            )
             _active_jobs[job_id] = {"state": result.get("state")}
             return result
         except Exception as exc:

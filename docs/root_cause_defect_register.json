@@ -1,17 +1,17 @@
 {
-  "baseline_benchmark": "jobs/bench_40b7de60/Final_Video.mp4",
-  "audit_timestamp": "2026-12-14T16:28:00+05:00",
+  "baseline_benchmark": "jobs/bench_ca586ff4 (Stage F Run #10) & jobs/bench_40b7de60/Final_Video.mp4",
+  "audit_timestamp": "2026-12-15T11:30:00+05:00",
   "defects": [
     {
       "defect_id": "DEF-01",
       "affected_engine": "engines/rigging/articulated_puppet.py",
-      "evidence": "Fixed rectangular crops (x: 0-32%, 24-76%, 68-100%; y: 0-27%, 23-60%, 55-100%) with only 6 rigid parts and no elbow/knee/wrist/ankle joints.",
-      "root_cause": "Lack of silhouette-contour landmark detection, lack of 2-segment limb subdivision (upper/forearm/hand, thigh/shin/foot), and lack of circular hidden-joint overlap capsules.",
+      "evidence": "Fixed rectangular crops with only 6 rigid parts and no elbow/knee/wrist/ankle joints.",
+      "root_cause": "Lack of silhouette-contour landmark detection, lack of 2-segment limb subdivision, and lack of circular hidden-joint overlap capsules.",
       "severity": "CRITICAL",
-      "proposed_correction": "Implement 14-part contour-aware anatomical decomposition with hidden-joint overlap capsules and 2-bone analytical IK for elbows/knees + ground-locked feet.",
+      "proposed_correction": "Implemented 14-part contour-aware anatomical decomposition with hidden-joint overlap capsules and 2-bone analytical IK for elbows/knees + ground-locked feet.",
       "dependencies": [],
       "acceptance_test": "test_14_part_contour_rig_ik_and_foot_lock",
-      "status": "IN_PROGRESS"
+      "status": "VERIFIED"
     },
     {
       "defect_id": "DEF-02",
@@ -19,65 +19,81 @@
       "evidence": "bench_40b7de60 reported illustrated_bg_scenes: 9/12 (3 scenes fell back to vector environment).",
       "root_cause": "Single-attempt HTTP call without retry/backoff under 4-container parallel burst, and container-local /tmp cache prevented cross-container reuse.",
       "severity": "MAJOR",
-      "proposed_correction": "Add 3-attempt exponential backoff with jitter + persistent Backblaze B2 cross-container cache (cache/backgrounds/ & cache/characters/).",
-      "dependencies": ["integrations/storage/private_storage.py"],
-      "acceptance_test": "test_background_generator_retry_and_b2_cache",
-      "status": "IN_PROGRESS"
+      "proposed_correction": "Added 3-attempt exponential backoff with jitter + persistent Backblaze B2 cross-container cache + ContentAddressableAssetCache.",
+      "dependencies": ["integrations/storage/private_storage.py", "core/memory/asset_cache.py"],
+      "acceptance_test": "test_cas_cache_and_quota_aware_asset_resume",
+      "status": "VERIFIED"
     },
     {
       "defect_id": "DEF-03",
       "affected_engine": "engines/voice/studio.py & engines/lipsync/aligner.py",
-      "evidence": "normalize_text passed Urdu Nastaliq or raw Roman Urdu into KPipeline(lang_code='h') when text_hindi was absent, and discarded Kokoro's returned phoneme string ps.",
-      "root_cause": "espeak-ng 'hi' requires Devanagari script for accurate Hindustani G2P; aligner relied on heuristic character mapping rather than Kokoro's actual G2P phoneme output + forced acoustic alignment.",
+      "evidence": "normalize_text passed Urdu Nastaliq or raw Roman Urdu into KPipeline(lang_code='h') and align_audio_to_visemes used proportional voiced-rank indexing (rank / total_voiced) instead of genuine Viterbi DP forced alignment.",
+      "root_cause": "espeak-ng 'hi' requires Devanagari script for Hindustani G2P, and Pass 2 in aligner.py lacked a monotonic dynamic-programming Viterbi trellis over acoustic emission log-likelihoods.",
       "severity": "CRITICAL",
-      "proposed_correction": "Implement Urdu-Nastaliq & Roman-Hindustani -> Devanagari phonetic G2P transliterator, capture exact Kokoro IPA phonemes ps, and run Viterbi forced acoustic alignment.",
+      "proposed_correction": "Implemented Urdu-Nastaliq & Roman-Hindustani -> Devanagari phonetic G2P transliterator, captured Kokoro IPA phonemes ps, and implemented monotonic Viterbi Dynamic-Programming Forced Acoustic Alignment returning explicit PhonemeTimestampRecord boundaries, silence intervals, and acoustic confidence.",
       "dependencies": [],
-      "acceptance_test": "test_urdu_hindi_g2p_and_viterbi_forced_lipsync",
-      "status": "IN_PROGRESS"
+      "acceptance_test": "test_viterbi_forced_acoustic_alignment_timestamps_and_confidence",
+      "status": "VERIFIED"
     },
     {
       "defect_id": "DEF-04",
       "affected_engine": "engines/quality/inspector.py",
-      "evidence": "bench_40b7de60 paused with Vision QA UNVERIFIED (Gemini 429, hardcoded Groq/OpenRouter 404), and motion QA relied on global inter-frame diff + self-reported rig telemetry.",
-      "root_cause": "No Cloudflare Workers AI Llama-3.2-11B-Vision adapter, hardcoded OpenRouter free vision IDs instead of live modality discovery, and lack of camera-compensated character motion CV check.",
+      "evidence": "bench_40b7de60 paused with Vision QA UNVERIFIED; bench_ca586ff4 proved live Groq Vision (qwen/qwen3.8-27b) works and scored 63/100, catching primitive fallback assets.",
+      "root_cause": "Vision QA previously ran only AFTER expensive full-episode rendering rather than pre-inspecting character and environment assets at Gates C & D.",
       "severity": "CRITICAL",
-      "proposed_correction": "Add Cloudflare Workers AI @cf/meta/llama-3.2-11b-vision-instruct + live OpenRouter free vision discovery + Gemini backoff/circuit-breaker + independent camera-compensated character motion & black-frame CV audit.",
+      "proposed_correction": "Added dynamic capability discovery across Cloudflare Llama-3.2-11B-Vision, Groq, OpenRouter, and Gemini + pre-render asset Vision QA inspection + critical-defect veto rubric.",
       "dependencies": [],
-      "acceptance_test": "test_independent_cv_motion_and_vision_discovery",
-      "status": "IN_PROGRESS"
+      "acceptance_test": "test_vision_qa_unavailable_preserves_unverified_and_blocks_render",
+      "status": "VERIFIED"
     },
     {
       "defect_id": "DEF-05",
       "affected_engine": "engines/storytelling/writers_room.py & engines/storyboard/animatic.py",
-      "evidence": "Offline/rate-limit fallback story was hardcoded to Chacha Kareem winter chai stall, and no pre-render shot-level timed animatic existed.",
-      "root_cause": "Lack of topic-driven procedural fallback and shot-level timed animatic planner.",
+      "evidence": "Topic generalization succeeded for carpenter story Ustad Ibrahim, but bench_ca586ff4 ran for 648.05s (> 600s mandatory upper bound).",
+      "root_cause": "TimedAnimaticEngine._calibrate_natural_pacing ran BEFORE Kokoro-82M TTS synthesis using word-count heuristics (words / 2.25) and allowed 530-620s instead of strict 540-600s; actual synthesized speech durations in render_scene_remote summed to 648.05s without re-gating.",
       "severity": "CRITICAL",
-      "proposed_correction": "Upgrade writers' room to 3-pass low-TPM LLM generation + topic-adaptive multi-genre generator (zero hardcoded chai-wala reuse on new topics) + shot-level TimedAnimaticEngine.",
-      "dependencies": [],
-      "acceptance_test": "test_topic_generalization_and_timed_animatic",
-      "status": "IN_PROGRESS"
+      "proposed_correction": "Implemented waveform-driven duration planning: synthesize dialogue WAVs first, measure actual audio durations, iteratively trim redundant exposition / tighten pauses or expand beats & re-synthesize affected lines until 540.0s <= total_duration_sec <= 600.0s BEFORE Gate F approval and pixel rendering.",
+      "dependencies": ["engines/voice/studio.py"],
+      "acceptance_test": "test_strict_540_600_waveform_duration_engine_blocks_invalid_runtime",
+      "status": "VERIFIED"
     },
     {
       "defect_id": "DEF-06",
       "affected_engine": "engines/food/prop_interaction.py",
-      "evidence": "Props attached continuously to hand coordinate throughout scene without reach/grasp/activate/place/release phases or state transitions.",
-      "root_cause": "Stateless per-frame prop drawing.",
+      "evidence": "InteractivePropEngine mapped 'carve_wood' -> 'wooden_spoon' and 'read_scroll' -> 'brass_tiffin' during carpenter story bench_ca586ff4.",
+      "root_cause": "Lack of dedicated woodworking/craftsman physical props and narrative action bindings in InteractivePropEngine.",
       "severity": "MAJOR",
-      "proposed_correction": "Implement 5-phase physical object interaction state machine (REACH -> GRASP -> ACTIVATE -> PLACE -> RELEASE) with persistent fill/cooking state and grip overlay.",
+      "proposed_correction": "Added dedicated 5-phase physical carpenter & village props (measuring_scale, marking_chalk, hand_plane_randa, hand_saw_aari, wooden_beam_joint, waqf_scroll) with wood-shaving/chalk-line state transitions, grip orientation, collision bounds, and synchronized woodworking Foley.",
       "dependencies": ["engines/rigging/articulated_puppet.py"],
-      "acceptance_test": "test_five_phase_physical_prop_state_machine",
-      "status": "IN_PROGRESS"
+      "acceptance_test": "test_carpenter_physical_prop_interactions_and_foley",
+      "status": "VERIFIED"
     },
     {
       "defect_id": "DEF-07",
       "affected_engine": "security/financial_firewall/firewall.py & apps/api/src/index.ts",
-      "evidence": "Owner dashboard required manual Cloudflare secret CLI/UI setup for OWNER_ACCESS_CODE_HASH and lacked brute-force rate limiting & one-time secure bootstrap.",
-      "root_cause": "Missing atomic reservation lock in Python firewall and missing one-time cryptographic bootstrap + rate-limiter in Cloudflare Worker.",
-      "severity": "MAJOR",
-      "proposed_correction": "Add atomic threading.Lock reservation + aggregate compute tracking in firewall; add PBKDF2-SHA256 + HMAC-authorized one-time bootstrap, brute-force rate limiter, and prompt-injection guard in Cloudflare Worker.",
-      "dependencies": [],
-      "acceptance_test": "test_atomic_firewall_concurrent_budget_and_security",
-      "status": "IN_PROGRESS"
+      "evidence": "ZeroCostFinancialFirewall used in-process threading.RLock(), which does not coordinate across independent remote Modal containers; dashboard verifyOwnerCode fell back to legacy SHA-256 OWNER_ACCESS_CODE_HASH.",
+      "root_cause": "Lack of central transactional reservation authority across containers and residual legacy auth fallback branch.",
+      "severity": "CRITICAL",
+      "proposed_correction": "Implemented DistributedReservationAuthority backed by transactional Cloudflare D1 leases (and cross-process SQLite BEGIN IMMEDIATE authority for CI multiprocessing tests) with idempotency keys, TTL lease expiry, crash recovery, reconciliation, revocation, and strict immutable $0.80 cap; removed legacy SHA-256 fallback once PBKDF2 is active and added single-use expiring bootstrap nonces.",
+      "dependencies": ["database/migrations/0002_distributed_firewall_and_admission.sql"],
+      "acceptance_test": "test_distributed_cross_process_firewall_reservations_and_cap_lock",
+      "status": "VERIFIED"
+    },
+    {
+      "defect_id": "DEF-08",
+      "affected_engine": "core/orchestrator/pipeline.py & engines/rendering/renderer.py",
+      "evidence": "bench_ca586ff4 proceeded into 15.8 minutes of Modal parallel rendering ($0.17 credit consumed) with 0/12 illustrated backgrounds and 0/12 illustrated characters after Cloudflare daily Neurons exhausted, only getting rejected at Final Vision QA (63/100).",
+      "root_cause": "1) Native60FPSVectorRenderer._prepare_static_bg_surface and IllustratedCharacterStudio.draw_character silently fell back to primitive vector studios (SouthAsianEnvironmentStudio / TraditionalCharacterStudio) when FLUX returned None. 2) pipeline.py lacked pre-render Production Admission Control (Gates A-G) and checked huggingface_space_cpu instead of modal_free_burst before render_scene_remote.map.aio(). 3) IllustratedCharacterStudio lacked cross-container B2 CAS caching and retry/backoff.",
+      "severity": "CRITICAL",
+      "proposed_correction": "Implemented ProductionAdmissionController (Gates A-I, machine-readable decisions ADMITTED / WAITING_FOR_ASSETS / WAITING_FOR_PROVIDER_QUOTA / WAITING_FOR_AUTHORIZED_BUDGET / BLOCKED_BY_DURATION), Design-by-Contract CharacterAssetContract & EnvironmentAssetContract, renderer entry-point refusal of INTERNAL_PLACEHOLDER / REJECTED / UNAVAILABLE assets in production, and QuotaAwareAssetOrchestrator with ContentAddressableAssetCache.",
+      "dependencies": [
+        "schemas/contracts.py",
+        "core/orchestrator/admission_control.py",
+        "core/memory/asset_cache.py",
+        "core/orchestrator/shot_manifest.py"
+      ],
+      "acceptance_test": "test_admission_control_blocks_render_on_missing_assets_quota_or_budget",
+      "status": "VERIFIED"
     }
   ]
 }

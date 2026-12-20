@@ -746,7 +746,6 @@ class ArticulatedPuppetDecomposer:
         """
         h, w, _ = clean_rgba.shape
         region_mask = np.broadcast_to(region_mask, (h, w))
-        
         jy = int(round(joint_y))
         by0 = max(0, jy - 4)
         by1 = min(h, jy + 5)
@@ -1030,7 +1029,7 @@ class ArticulatedPuppetDecomposer:
         xx = np.arange(w, dtype=np.float32)[None, :]
         seam_feather = max(2.5, min(6.0, 0.018 * fg_w))
 
-        def _smooth_step(edge0: float, edge1: float, val: np.ndarray) -> np.ndarray:
+        def _smooth_step(edge0: float | np.ndarray, edge1: float | np.ndarray, val: np.ndarray) -> np.ndarray:
             t = np.clip((val - edge0) / np.maximum(1e-3, edge1 - edge0), 0.0, 1.0)
             return t * t * (3.0 - 2.0 * t)
 

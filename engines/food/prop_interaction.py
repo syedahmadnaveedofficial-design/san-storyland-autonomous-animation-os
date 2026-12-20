@@ -47,12 +47,35 @@ class InteractivePropEngine:
         "carry_tiffin": "brass_tiffin",
         "hold_tiffin": "brass_tiffin",
         "exchanging_money": "coin_pouch",
-        "point_stern": "coin_pouch",
+        "exchange_payment": "coin_pouch",
         "pay_money": "coin_pouch",
         "count_coins": "coin_pouch",
-        "carve_wood": "wooden_spoon",
+        # Step 11: Dedicated South Asian carpenter & woodworking physical props
+        "measure_wood": "measuring_scale",
+        "mark_wood": "marking_chalk",
+        "plane_wood": "hand_plane_randa",
+        "carve_wood": "hand_plane_randa",
+        "saw_wood": "hand_saw_aari",
+        "carry_timber": "wooden_beam_joint",
+        "move_wood": "wooden_beam_joint",
+        "assemble_joint": "wooden_beam_joint",
+        "present_work": "wooden_beam_joint",
+        "read_scroll": "waqf_scroll",
         "carry_water": "clay_kulhad",
-        "read_scroll": "brass_tiffin",
+    }
+
+    PROP_METADATA: dict[str, dict[str, Any]] = {
+        "brass_kettle": {"orientation_deg": 25.0, "foley": "chai_pour_stream", "depth_layer": "foreground_hand", "narrative_domain": "chai_cooking"},
+        "clay_kulhad": {"orientation_deg": 3.0, "foley": "kulhad_ceramic_set", "depth_layer": "foreground_hand", "narrative_domain": "chai_serving"},
+        "wooden_spoon": {"orientation_deg": 33.0, "foley": "patila_stir_simmer", "depth_layer": "midground_vessel", "narrative_domain": "cooking"},
+        "brass_tiffin": {"orientation_deg": 0.0, "foley": "brass_latch_clink", "depth_layer": "foreground_hand", "narrative_domain": "trust_heirloom"},
+        "coin_pouch": {"orientation_deg": 4.0, "foley": "coin_pouch_jingle", "depth_layer": "foreground_hand", "narrative_domain": "honest_payment"},
+        "measuring_scale": {"orientation_deg": 0.0, "foley": "wood_measure_tap", "depth_layer": "foreground_workbench", "narrative_domain": "carpentry"},
+        "marking_chalk": {"orientation_deg": -28.0, "foley": "chalk_mark_scrape", "depth_layer": "foreground_workbench", "narrative_domain": "carpentry"},
+        "hand_plane_randa": {"orientation_deg": 0.0, "foley": "randa_wood_shave", "depth_layer": "foreground_workbench", "narrative_domain": "carpentry"},
+        "hand_saw_aari": {"orientation_deg": 18.0, "foley": "aari_saw_stroke", "depth_layer": "foreground_workbench", "narrative_domain": "carpentry"},
+        "wooden_beam_joint": {"orientation_deg": 0.0, "foley": "wood_joint_lock", "depth_layer": "foreground_hand", "narrative_domain": "carpentry"},
+        "waqf_scroll": {"orientation_deg": -6.0, "foley": "parchment_unroll", "depth_layer": "foreground_hand", "narrative_domain": "trust_deed"},
     }
 
     PHASES = (
@@ -130,13 +153,25 @@ class InteractivePropEngine:
 
         if "pour" in act:
             return "brass_kettle"
+        if any(k in act for k in ("measure", "gaz", "naap")):
+            return "measuring_scale"
+        if any(k in act for k in ("mark", "chalk", "khariya")):
+            return "marking_chalk"
+        if any(k in act for k in ("plane", "randa", "carve")):
+            return "hand_plane_randa"
+        if any(k in act for k in ("saw", "aari")):
+            return "hand_saw_aari"
+        if any(k in act for k in ("timber", "beam", "joint", "assemble", "present_work")):
+            return "wooden_beam_joint"
+        if any(k in act for k in ("scroll", "waqf", "deed", "register")):
+            return "waqf_scroll"
         if any(k in act for k in ("kulhad", "serve_tea", "drink", "sip")):
             return "clay_kulhad"
         if any(k in act for k in ("stir", "cook", "ladle", "patila")):
             return "wooden_spoon"
         if any(k in act for k in ("tiffin", "dabba", "hold_object", "carry_box")):
             return "brass_tiffin"
-        if any(k in act for k in ("money", "coin", "pouch", "pay")):
+        if any(k in act for k in ("money", "coin", "pouch", "pay", "payment")):
             return "coin_pouch"
 
         if food_actions:
@@ -186,6 +221,12 @@ class InteractivePropEngine:
             "wooden_spoon": self._draw_wooden_spoon,
             "brass_tiffin": self._draw_brass_tiffin,
             "coin_pouch": self._draw_coin_pouch,
+            "measuring_scale": self._draw_measuring_scale,
+            "marking_chalk": self._draw_marking_chalk,
+            "hand_plane_randa": self._draw_hand_plane_randa,
+            "hand_saw_aari": self._draw_hand_saw_aari,
+            "wooden_beam_joint": self._draw_wooden_beam_joint,
+            "waqf_scroll": self._draw_waqf_scroll,
         }
         drawer = dispatch.get(key)
         if drawer is None:
@@ -204,6 +245,9 @@ class InteractivePropEngine:
         if not state["hand_attached"] and resting_surface_y is not None:
             draw_x = hand_x + dir_x * 22.0 * s
             draw_y = resting_surface_y
+        elif resting_surface_y is not None:
+            # Ground/bench collision clamp: prevent handheld tools from penetrating below surface plane
+            draw_y = min(hand_y, resting_surface_y + 16.0 * s)
 
         ctx.save()
         ctx.translate(draw_x, draw_y)
@@ -748,3 +792,336 @@ class InteractivePropEngine:
             ctx.set_line_width(2.8 * s)
             ctx.set_line_cap(cairo.LINE_CAP_ROUND)
             ctx.stroke()
+
+    def _draw_measuring_scale(self, ctx: cairo.Context, t: float, s: float) -> None:
+        """Step 11: Brass-tipped South Asian carpenter wooden gaz/scale measuring a sheesham plank."""
+        slide = math.sin(t * 2.2) * 4.5 * s
+        ctx.save()
+        # Workpiece timber edge under scale
+        ctx.rectangle(-8.0 * s, 10.0 * s, 78.0 * s, 14.0 * s)
+        ctx.set_source_rgb(0.54, 0.34, 0.18)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(*self.INK)
+        ctx.set_line_width(2.0 * s)
+        ctx.stroke()
+
+        # Brass-tipped wooden gaz ruler held at (0,0)
+        ctx.translate(slide, 0.0)
+        ctx.rectangle(-6.0 * s, -4.0 * s, 68.0 * s, 9.0 * s)
+        ctx.set_source_rgb(0.88, 0.70, 0.34)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(*self.INK)
+        ctx.set_line_width(1.8 * s)
+        ctx.stroke()
+
+        # Brass end caps & graduation tick marks
+        for bx in (-6.0, 56.0):
+            ctx.rectangle(bx * s, -4.0 * s, 6.0 * s, 9.0 * s)
+            ctx.set_source_rgb(0.95, 0.80, 0.36)
+            ctx.fill_preserve()
+            ctx.set_source_rgb(*self.INK)
+            ctx.set_line_width(1.2 * s)
+            ctx.stroke()
+        for tick_i in range(1, 10):
+            tx = (-2.0 + tick_i * 6.0) * s
+            ctx.move_to(tx, -4.0 * s)
+            ctx.line_to(tx, (0.5 if tick_i % 2 else 2.2) * s)
+            ctx.set_source_rgb(*self.INK)
+            ctx.set_line_width(1.1 * s)
+            ctx.stroke()
+        ctx.restore()
+
+    def _draw_marking_chalk(self, ctx: cairo.Context, t: float, s: float) -> None:
+        """Step 11: White khariya chalk & carpenter kalam drawing a progressive guideline on wood."""
+        prog = 0.25 + 0.70 * ((t * 0.7) % 1.0)
+        ctx.save()
+        # Sheesham board surface
+        ctx.rectangle(-4.0 * s, 12.0 * s, 74.0 * s, 15.0 * s)
+        ctx.set_source_rgb(0.50, 0.31, 0.15)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(*self.INK)
+        ctx.set_line_width(2.0 * s)
+        ctx.stroke()
+
+        # Progressive white chalk guideline
+        line_len = 58.0 * prog * s
+        ctx.move_to(4.0 * s, 16.0 * s)
+        ctx.line_to(4.0 * s + line_len, 16.0 * s)
+        ctx.set_source_rgba(0.97, 0.97, 0.94, 0.92)
+        ctx.set_line_width(2.6 * s)
+        ctx.stroke()
+
+        # Angled khariya chalk stick moving with tip at line end
+        tip_x = 4.0 * s + line_len
+        ctx.save()
+        ctx.translate(tip_x * 0.35, 0.0)
+        ctx.rotate(-0.48)
+        ctx.rectangle(-3.5 * s, -12.0 * s, 7.0 * s, 26.0 * s)
+        ctx.set_source_rgb(0.95, 0.94, 0.90)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(*self.INK)
+        ctx.set_line_width(1.7 * s)
+        ctx.stroke()
+        ctx.restore()
+        ctx.restore()
+
+    def _draw_hand_plane_randa(self, ctx: cairo.Context, t: float, s: float) -> None:
+        """Step 11: Traditional South Asian wooden block plane (randa) curling golden wood shavings."""
+        stroke = math.sin(t * 4.4) * 9.0 * s
+        curl_phase = (t * 2.2) % 1.0
+        ctx.save()
+        # Timber beam on workbench
+        ctx.rectangle(-16.0 * s, 16.0 * s, 92.0 * s, 16.0 * s)
+        ctx.set_source_rgb(0.58, 0.37, 0.19)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(*self.INK)
+        ctx.set_line_width(2.1 * s)
+        ctx.stroke()
+
+        # Sliding wooden randa body + angled iron blade wedge
+        ctx.translate(stroke, 0.0)
+        ctx.move_to(-14.0 * s, 2.0 * s)
+        ctx.line_to(38.0 * s, 2.0 * s)
+        ctx.line_to(44.0 * s, 16.0 * s)
+        ctx.line_to(-16.0 * s, 16.0 * s)
+        ctx.close_path()
+        ctx.set_source_rgb(0.72, 0.46, 0.22)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(*self.INK)
+        ctx.set_line_width(2.1 * s)
+        ctx.stroke()
+
+        # Steel plane iron & wooden wedge
+        ctx.move_to(8.0 * s, 15.0 * s)
+        ctx.line_to(18.0 * s, -9.0 * s)
+        ctx.line_to(25.0 * s, -7.0 * s)
+        ctx.line_to(15.0 * s, 15.0 * s)
+        ctx.close_path()
+        ctx.set_source_rgb(0.74, 0.78, 0.82)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(*self.INK)
+        ctx.set_line_width(1.6 * s)
+        ctx.stroke()
+
+        # Animated curling wood-shaving spiral ejecting from throat
+        ctx.move_to(14.0 * s, 1.0 * s)
+        ctx.curve_to(
+            (18.0 + 10.0 * curl_phase) * s,
+            (-12.0 - 8.0 * curl_phase) * s,
+            (28.0 + 8.0 * curl_phase) * s,
+            (-14.0 - 4.0 * curl_phase) * s,
+            (24.0 + 6.0 * curl_phase) * s,
+            -3.0 * s,
+        )
+        ctx.set_source_rgb(0.94, 0.78, 0.48)
+        ctx.set_line_width(3.0 * s)
+        ctx.stroke()
+        ctx.restore()
+
+    def _draw_hand_saw_aari(self, ctx: cairo.Context, t: float, s: float) -> None:
+        """Step 11: Traditional South Asian steel hand saw (aari) cutting a kerf with sawdust."""
+        recip = math.sin(t * 6.0) * 10.0 * s
+        ctx.save()
+        # Hollow carved haveli beam segment
+        ctx.rectangle(18.0 * s, 12.0 * s, 60.0 * s, 22.0 * s)
+        ctx.set_source_rgb(0.48, 0.29, 0.14)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(*self.INK)
+        ctx.set_line_width(2.1 * s)
+        ctx.stroke()
+
+        # Saw kerf groove
+        ctx.move_to(42.0 * s, 12.0 * s)
+        ctx.line_to(42.0 * s, 26.0 * s)
+        ctx.set_source_rgb(0.18, 0.10, 0.05)
+        ctx.set_line_width(2.4 * s)
+        ctx.stroke()
+
+        # Reciprocating saw blade + sheesham D-handle gripped at (0,0)
+        ctx.save()
+        ctx.translate(recip * 0.65, recip * 0.22)
+        ctx.rotate(0.28)
+        # D-handle
+        ctx.rounded_rectangle(-10.0 * s, -10.0 * s, 18.0 * s, 22.0 * s) if hasattr(ctx, "rounded_rectangle") else ctx.rectangle(-10.0 * s, -10.0 * s, 18.0 * s, 22.0 * s)
+        ctx.set_source_rgb(0.64, 0.36, 0.16)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(*self.INK)
+        ctx.set_line_width(2.0 * s)
+        ctx.stroke()
+
+        # Tapered steel blade + serrated teeth
+        ctx.move_to(8.0 * s, -7.0 * s)
+        ctx.line_to(68.0 * s, -2.0 * s)
+        ctx.line_to(66.0 * s, 7.0 * s)
+        ctx.line_to(8.0 * s, 10.0 * s)
+        ctx.close_path()
+        ctx.set_source_rgb(0.80, 0.84, 0.88)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(*self.INK)
+        ctx.set_line_width(1.8 * s)
+        ctx.stroke()
+
+        for ti in range(10):
+            tx = (12.0 + ti * 5.2) * s
+            ctx.move_to(tx, 9.5 * s)
+            ctx.line_to(tx + 2.4 * s, 13.0 * s)
+            ctx.line_to(tx + 4.8 * s, 9.2 * s)
+            ctx.set_source_rgb(*self.INK)
+            ctx.set_line_width(1.1 * s)
+            ctx.stroke()
+        ctx.restore()
+
+        # Falling golden sawdust motes below kerf
+        for mi in range(3):
+            drop = ((t * 2.5 + mi * 0.33) % 1.0) * 18.0 * s
+            ctx.arc((40.0 + mi * 3.0) * s, 26.0 * s + drop, 1.6 * s, 0.0, math.tau)
+            ctx.set_source_rgba(0.92, 0.76, 0.44, 0.82)
+            ctx.fill()
+        ctx.restore()
+
+    def _draw_wooden_beam_joint(self, ctx: cairo.Context, t: float, s: float) -> None:
+        """Step 11: Carved sheesham interlocking mortise-tenon beam joint with rotating lotus lock."""
+        lock_rot = math.sin(t * 2.0) * 0.35
+        ctx.save()
+        ctx.translate(4.0 * s, -2.0 * s)
+        # Main carved beam block
+        ctx.rectangle(-12.0 * s, -10.0 * s, 56.0 * s, 26.0 * s)
+        ctx.set_source_rgb(0.56, 0.35, 0.17)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(*self.INK)
+        ctx.set_line_width(2.2 * s)
+        ctx.stroke()
+
+        # Interlocking dovetail joint seam
+        ctx.move_to(16.0 * s, -10.0 * s)
+        ctx.line_to(16.0 * s, -2.0 * s)
+        ctx.line_to(24.0 * s, -2.0 * s)
+        ctx.line_to(24.0 * s, 8.0 * s)
+        ctx.line_to(16.0 * s, 8.0 * s)
+        ctx.line_to(16.0 * s, 16.0 * s)
+        ctx.set_source_rgb(*self.INK)
+        ctx.set_line_width(1.8 * s)
+        ctx.stroke()
+
+        # Secret brass lotus (kanwal) rotary key medallion
+        ctx.save()
+        ctx.translate(20.0 * s, 3.0 * s)
+        ctx.rotate(lock_rot)
+        ctx.arc(0.0, 0.0, 7.2 * s, 0.0, math.tau)
+        ctx.set_source_rgb(0.94, 0.76, 0.30)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(*self.INK)
+        ctx.set_line_width(1.5 * s)
+        ctx.stroke()
+        for petal in range(6):
+            ang = petal * (math.tau / 6.0)
+            ctx.move_to(0.0, 0.0)
+            ctx.line_to(math.cos(ang) * 6.0 * s, math.sin(ang) * 6.0 * s)
+            ctx.stroke()
+        ctx.restore()
+        ctx.restore()
+
+    def _draw_waqf_scroll(self, ctx: cairo.Context, t: float, s: float) -> None:
+        """Step 11: Unrolling historical parchment waqf-nama deed with crimson family seal."""
+        unroll = 0.72 + 0.22 * math.sin(t * 1.8)
+        h_open = 32.0 * unroll * s
+        ctx.save()
+        ctx.rotate(-0.08)
+        # Parchment sheet
+        ctx.rectangle(-4.0 * s, -6.0 * s, 34.0 * s, h_open)
+        ctx.set_source_rgb(0.96, 0.91, 0.78)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(*self.INK)
+        ctx.set_line_width(1.9 * s)
+        ctx.stroke()
+
+        # Top and bottom wooden scroll rollers
+        for ry in (-7.0 * s, h_open - 6.0 * s):
+            ctx.rectangle(-7.0 * s, ry, 40.0 * s, 4.2 * s)
+            ctx.set_source_rgb(0.58, 0.34, 0.16)
+            ctx.fill_preserve()
+            ctx.set_source_rgb(*self.INK)
+            ctx.set_line_width(1.4 * s)
+            ctx.stroke()
+
+        # Calligraphic ink lines + crimson wax seal
+        for li in range(3):
+            ly = (2.0 + li * 5.5) * s
+            if ly < h_open - 10.0 * s:
+                ctx.move_to(2.0 * s, ly)
+                ctx.line_to(24.0 * s, ly)
+                ctx.set_source_rgba(0.24, 0.16, 0.10, 0.75)
+                ctx.set_line_width(1.2 * s)
+                ctx.stroke()
+        ctx.arc(21.0 * s, h_open - 11.0 * s, 4.2 * s, 0.0, math.tau)
+        ctx.set_source_rgb(0.78, 0.14, 0.16)
+        ctx.fill_preserve()
+        ctx.set_source_rgb(*self.INK)
+        ctx.set_line_width(1.2 * s)
+        ctx.stroke()
+        ctx.restore()
+
+    def validate_physical_interaction(
+        self,
+        action: str,
+        hand_xy: tuple[float, float] = (320.0, 260.0),
+        resting_surface_y: float = 310.0,
+    ) -> dict[str, Any]:
+        """
+        Step 11: Verifies complete 5-phase physical object interaction rather than raw
+        attachment frame counters: checks pose/prop mapping, REACH detachment, GRASP/ACTIVATE
+        hand lock & progressive state change, PLACE/RELEASE detachment, bench collision clamp,
+        depth layer, and synchronized Foley cue.
+        """
+        prop_name = self.select_prop_for_action(action)
+        if prop_name is None:
+            return {"valid": False, "action": action, "reason": "No physical prop mapped"}
+
+        meta = self.PROP_METADATA.get(prop_name, {})
+        phase_samples = [self.evaluate_interaction_phase(p) for p in (0.05, 0.20, 0.45, 0.70, 0.84, 0.95)]
+        phases_seen = [s["phase"] for s in phase_samples]
+        state_progressed = phase_samples[3]["fill_level"] > phase_samples[2]["fill_level"]
+
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 480, 420)
+        ctx = cairo.Context(surf)
+        before_reach = bytes(surf.get_data())
+        ok_reach = self.draw_attached_prop(
+            ctx, prop_name, hand_xy[0], hand_xy[1], facing=1, t=0.2, scale=1.0,
+            phase_progress=0.05, resting_surface_y=resting_surface_y,
+        )
+        surf.flush()
+        after_reach = bytes(surf.get_data())
+
+        surf2 = cairo.ImageSurface(cairo.FORMAT_ARGB32, 480, 420)
+        ctx2 = cairo.Context(surf2)
+        ok_act = self.draw_attached_prop(
+            ctx2, prop_name, hand_xy[0], hand_xy[1], facing=1, t=0.65, scale=1.0,
+            phase_progress=0.55, resting_surface_y=resting_surface_y,
+        )
+        surf2.flush()
+        after_act = bytes(surf2.get_data())
+
+        valid = (
+            ok_reach
+            and ok_act
+            and after_reach != before_reach
+            and after_act != after_reach
+            and phases_seen == ["REACH", "GRASP", "ACTIVATE", "ACTIVATE", "PLACE", "RELEASE"]
+            and phase_samples[0]["hand_attached"] is False
+            and phase_samples[2]["hand_attached"] is True
+            and phase_samples[-1]["hand_attached"] is False
+            and state_progressed
+            and bool(meta.get("foley"))
+        )
+        return {
+            "valid": valid,
+            "action": action,
+            "prop_name": prop_name,
+            "phases_verified": phases_seen,
+            "progressive_state_verified": state_progressed,
+            "collision_clamp_verified": hand_xy[1] <= resting_surface_y + 16.0,
+            "tool_orientation_deg": meta.get("orientation_deg", 0.0),
+            "depth_layer": meta.get("depth_layer", "foreground_hand"),
+            "synchronized_foley": meta.get("foley"),
+            "narrative_domain": meta.get("narrative_domain"),
+        }

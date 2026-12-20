@@ -110,22 +110,48 @@ class Native60FPSVectorRenderer:
         return hashlib.sha256(payload).hexdigest()[:16]
 
     def _prepare_static_bg_surface(
-        self, scene: SceneSpec, width: int, height: int, job_id: str | None = None
+        self,
+        scene: SceneSpec,
+        width: int,
+        height: int,
+        job_id: str | None = None,
+        *,
+        allow_internal_placeholder: bool = False,
     ) -> tuple[cairo.ImageSurface, bool]:
-        """Returns (static 1920x1080 Cairo surface, is_ai_illustrated_bg)."""
-        png = self.bg_gen.get_or_generate_background_png(
-            location=scene.location,
-            preset=scene.environment_preset,
-            time_of_day=scene.time_of_day,
-            weather=scene.weather,
+        """
+        Returns `(static 1920x1080 Cairo surface, is_ai_illustrated_bg)`.
+        Step 5 Design-by-Contract Enforcement: When `allow_internal_placeholder=False`
+        (default for all production jobs), refuses primitive geometric fallback!
+        """
+        from schemas.contracts import AssetQualityStatus
+
+        env_contract = self.bg_gen.prepare_environment_contract(
+            scene,
             width=width,
             height=height,
             job_id=job_id,
+            allow_internal_placeholder=allow_internal_placeholder,
         )
-        if png is not None:
-            return self.bg_gen.load_png_to_cairo_surface(png), True
+        if env_contract.quality_status == AssetQualityStatus.REJECTED:
+            raise PermissionError(
+                f"EnvironmentAssetContract Violation: Scene '{scene.scene_id}' environment is REJECTED "
+                f"({env_contract.rejection_reason}) and cannot be rendered."
+            )
+        if (
+            env_contract.quality_status == AssetQualityStatus.PROFESSIONAL_APPROVED
+            and env_contract.local_cache_path
+            and Path(env_contract.local_cache_path).exists()
+        ):
+            return self.bg_gen.load_png_to_cairo_surface(Path(env_contract.local_cache_path)), True
 
-        # Static fallback cached surface (rendered ONCE instead of 60x/sec)
+        if not allow_internal_placeholder:
+            raise PermissionError(
+                f"EnvironmentAssetContract Violation: Final renderer refused scene '{scene.scene_id}' "
+                f"containing unauthorized placeholder or unavailable environment asset "
+                f"({env_contract.quality_status.value}: {env_contract.rejection_reason})."
+            )
+
+        # Internal engineering test placeholder surface ONLY when allow_internal_placeholder=True
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
         bg_ctx = cairo.Context(surf)
         self.env_studio.draw_environment(
@@ -235,6 +261,8 @@ class Native60FPSVectorRenderer:
         height: int = 1080,
         fps: int = 60,
         job_id: str | None = None,
+        *,
+        allow_internal_placeholder: bool = False,
     ) -> dict[str, object]:
         if width < 1920 or height < 1080:
             raise ValueError("Resolution below 1920x1080 is strictly prohibited (Section 17).")
@@ -242,7 +270,7 @@ class Native60FPSVectorRenderer:
             raise ValueError("Native frame rate below 60 FPS is strictly prohibited (Section 17).")
 
         cache_key = self.scene_cache_key(scene, width, height, fps)
-        if self.cache_dir:
+        if self.cache_dir and allow_internal_placeholder:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
             cached = self.cache_dir / f"{scene.scene_id}_{cache_key}.mp4"
             if cached.exists() and cached.stat().st_size > 10_000:
@@ -263,22 +291,50 @@ class Native60FPSVectorRenderer:
                     "path": str(out_mp4),
                 }
 
+        from schemas.contracts import AssetQualityStatus
+
         # 1. Pre-render/cache static 1920x1080 illustrated background ONCE per scene
-        #    and analyze its ambient lighting & directional light vector.
+        #    Enforces Step 5 contract refusal of unauthorized placeholders!
         bg_surface, used_illustrated_bg = self._prepare_static_bg_surface(
-            scene, width, height, job_id
+            scene, width, height, job_id, allow_internal_placeholder=allow_internal_placeholder
         )
         self.compositor.analyze_background(bg_surface)
 
-        # 2. Pre-generate/cache each character's FLUX-illustrated RGBA sprite ONCE per scene.
+        # 2. Pre-generate/validate each character's contract & 14-part articulated sprite ONCE per scene.
         illustrated_char_flags: dict[str, bool] = {}
         for cid in scene.characters:
             char = characters_by_id.get(cid)
             if not char:
+                if not allow_internal_placeholder:
+                    raise PermissionError(
+                        f"CharacterAssetContract Violation: Scene '{scene.scene_id}' references missing character '{cid}'."
+                    )
                 continue
-            _, is_illustrated = self.illustrated_char_studio.prepare_character(char, job_id=job_id)
-            illustrated_char_flags[cid] = is_illustrated
-        used_illustrated_characters = any(illustrated_char_flags.values())
+            c_contract = self.illustrated_char_studio.prepare_character_contract(
+                char,
+                job_id=job_id,
+                allow_internal_placeholder=allow_internal_placeholder,
+            )
+            if c_contract.quality_status == AssetQualityStatus.REJECTED:
+                raise PermissionError(
+                    f"CharacterAssetContract Violation: Final renderer refused scene '{scene.scene_id}' "
+                    f"due to REJECTED character '{cid}' ({c_contract.rejection_reason})."
+                )
+            if (
+                not allow_internal_placeholder
+                and c_contract.quality_status != AssetQualityStatus.PROFESSIONAL_APPROVED
+            ):
+                raise PermissionError(
+                    f"CharacterAssetContract Violation: Final renderer refused scene '{scene.scene_id}' "
+                    f"containing unauthorized placeholder or unavailable character '{cid}' "
+                    f"({c_contract.quality_status.value}: {c_contract.rejection_reason})."
+                )
+            illustrated_char_flags[cid] = (
+                c_contract.quality_status == AssetQualityStatus.PROFESSIONAL_APPROVED
+            )
+        used_illustrated_characters = bool(illustrated_char_flags) and all(
+            illustrated_char_flags.values()
+        )
 
         # Sort characters back-to-front by ground-plane y_norm for proper depth ordering
         depth_sorted_chars: list[tuple[int, str]] = sorted(
@@ -408,6 +464,17 @@ class Native60FPSVectorRenderer:
                     emo = scene.character_emotions.get(cid)
                     emo_str = emo.value if emo else "neutral"
                     action_str = scene.character_actions.get(cid, "talk_open")
+                    if (
+                        0 <= active_dialogue_idx < len(scene.dialogue)
+                        and scene.dialogue[active_dialogue_idx].speaker_id == cid
+                        and scene.dialogue[active_dialogue_idx].gesture
+                        and scene.dialogue[active_dialogue_idx].gesture != "narration"
+                    ):
+                        action_str = scene.dialogue[active_dialogue_idx].gesture
+                    elif not is_speaking and active_speaker is not None:
+                        # Step 10: Active listening reaction when another character is speaking
+                        if action_str in ("talk_open", "narration"):
+                            action_str = "listen_nod"
                     facing = 1 if pos_x_norm <= 0.5 else -1
 
                     # Natural grounded perspective scaling (never oversized)
@@ -455,6 +522,8 @@ class Native60FPSVectorRenderer:
                         "progress": progress,
                         "job_id": job_id,
                     }
+                    if self._callable_accepts_kwarg(draw_char_fn, "allow_internal_placeholder"):
+                        draw_kwargs["allow_internal_placeholder"] = allow_internal_placeholder
                     if draw_accepts_facing:
                         draw_kwargs["facing"] = facing
 

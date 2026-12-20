@@ -109,7 +109,7 @@ async def test_topic_generalization_and_timed_animatic():
     assert animatic["total_shots"] >= 50
     assert animatic["wide_shot_cap_passed"] is True
     assert animatic["screen_direction_violations"] == 0
-    assert 520.0 <= animatic["total_duration_sec"] <= 620.0
+    assert 540.0 <= animatic["total_duration_sec"] <= 600.0
 
 
 def test_five_phase_physical_prop_state_machine():

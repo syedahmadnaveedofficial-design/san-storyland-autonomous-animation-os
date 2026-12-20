@@ -45,13 +45,25 @@ class AudioMasteringEngine:
             env = np.sin(math.pi * np.clip(seg_t / step_sec, 0.0, 1.0)) ** 1.4
             melody[s0:s1] = 0.042 * env * np.sin(2 * math.pi * freq * seg_t)
 
-        # 3. Synthesized Foley Ambience (chulha simmer, tea pour, village breeze)
+        # 3. Synthesized Foley Ambience (chulha simmer, tea pour, village breeze, woodworking craft)
         foley = np.zeros(n, dtype=np.float32)
         cues = sfx_cues or ["village_ambience"]
-        if any(c in ("simmer", "tea_pour") for c in cues):
+        if any(c in ("simmer", "tea_pour", "chai_pour_stream", "patila_stir_simmer") for c in cues):
             noise = rng.normal(0.0, 1.0, n).astype(np.float32)
             # Soft warm kettle simmer envelope
             foley += 0.014 * noise * (0.6 + 0.4 * np.sin(2 * math.pi * 2.5 * t))
+        if any(c in ("randa_wood_shave", "aari_saw_stroke", "chalk_mark_scrape") for c in cues):
+            noise = rng.normal(0.0, 1.0, n).astype(np.float32)
+            stroke_env = np.clip(np.sin(2 * math.pi * 1.6 * t), 0.0, 1.0) ** 1.5
+            foley += 0.016 * noise * stroke_env
+        if any(c in ("wood_measure_tap", "wood_joint_lock", "kulhad_ceramic_set", "brass_latch_clink") for c in cues):
+            for tap_i in range(max(1, int(duration_sec // 3.0))):
+                s0 = int((tap_i * 3.0 + 0.6) * self.SAMPLE_RATE)
+                s1 = min(n, s0 + int(0.06 * self.SAMPLE_RATE))
+                if s1 > s0:
+                    tt = np.linspace(0.0, (s1 - s0) / self.SAMPLE_RATE, s1 - s0)
+                    wood_tap = np.exp(-45.0 * tt) * np.sin(2 * math.pi * 420.0 * tt)
+                    foley[s0:s1] += 0.028 * wood_tap
         if "village_ambience" in cues:
             # Gentle morning bird chirps every ~4.5s
             for b in range(int(duration_sec // 4.5)):

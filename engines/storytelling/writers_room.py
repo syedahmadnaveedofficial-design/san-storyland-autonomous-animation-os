@@ -236,7 +236,7 @@ class AutonomousWritersRoom:
             for act in acts
             for d in (act.get("dialogue") or [])
         )
-        if total_words < 1050:
+        if total_words < 950:
             return False
         env_presets = {act.get("environment_preset") for act in acts if act.get("environment_preset")}
         return len(env_presets) >= 5
@@ -246,9 +246,7 @@ class AutonomousWritersRoom:
         base_genre = genre or "moral_emotional_comedy"
         low = topic.lower()
         import re as _re
-        
         if not _re.search(r"\b(chai|tea)\b", low):
-
             # Topic-adaptive multi-genre fallback concepts (prevents hardcoded chai reuse on new topics)
             return [
                 StoryConcept(
@@ -1276,86 +1274,86 @@ class AutonomousWritersRoom:
         script_beats = [
             [
                 ("Narrator", True, "Suraj ki pehli kiranon ke saath gaon ke karkhanay mein sheesham ki lakri ki mehak phail rahi thi, jahan Ustad Ibrahim har jorh imaandari se tarashtay thay.", "affection", "narration"),
-                ("Ustad Ibrahim", False, "Noor beti, randa seedha chalao! Lakri ka har resha sach bolta hai, agar aaj hum ne jorh kamzor chhora to kal barsaat mein chhat kaun sambhalega?", "happiness", "carve_wood"),
-                ("Noor", False, "Abba jaan, aap lakri se aise baat karte hain jaise woh aap ki purani dost ho! Dekhiye, maine school ki khirki par phool bhi tarash diya!", "comedy", "laugh_rub_hands"),
-                ("Ustad Ibrahim", False, "Shabash meri bachi! Hunar wahi zinda rehta hai jis mein mehnati haathon ki sachai aur doosron ki bhalai shamil ho.", "affection", "blessing_hands"),
-                ("Noor", False, "Chaliye ab zara garma garam doodh patti pi lein, warna randa chalatay chalatay mere haath thand se jam jayenge!", "happiness", "serve_tea"),
+                ("Ustad Ibrahim", False, "Noor beti, pehle gaz se lakri ka naap theek lo aur randa seedha chalao, warna barsaat mein chhat ka jorh kamzor par jayega!", "happiness", "measure_wood"),
+                ("Noor", False, "Abba jaan, maine kalam aur safed khariya se bilkul seedha nishan laga diya hai, aur khirki par phool bhi tarash diya!", "comedy", "mark_wood"),
+                ("Ustad Ibrahim", False, "Shabash meri bachi! Hunar wahi zinda rehta hai jis mein mehnati haathon ki sachai aur gaon ki bhalai shamil ho.", "affection", "plane_wood"),
+                ("Noor", False, "Chaliye ab garma garam doodh patti pi lein, warna subah ki sardi mein haath thanday par jayenge!", "happiness", "serve_tea"),
             ],
             [
                 ("Narrator", True, "Chulhe par mitti ki ketli gungunane lagi aur chhoti si rasoi mein elaichi aur taaza lakri ki khushboo ghul mil gayi.", "affection", "narration"),
-                ("Noor", False, "Yeh lijiye Abba jaan, kulhad mein bhaap urati chai! Aaj Masterji Salman ne bataya ke gaon ke school ki purani shahteer badalni zaroori hai.", "seriousness", "pour_tea"),
-                ("Ustad Ibrahim", False, "Haan beti, woh school hamare poore gaon ke bachon ka mustaqbil hai. Main us ke liye sab se mazboot pakki lakri chunoonga.", "seriousness", "stir_pot"),
-                ("Masterji Salman", False, "Assalam-o-Alaikum Ibrahim bhai! Thekedar Malik Zafar ne purani haveli se ek bhari shahteer bheji hai taake aap usay school ke naap ka kaat dein.", "happiness", "walk_in"),
-                ("Ustad Ibrahim", False, "Wa-Alaikum-Salaam Masterji! Aap befikar rahein, main aaj hi us shahteer ki mazbooti parakh kar kaam shuru kar deta hoon.", "affection", "hand_on_heart"),
+                ("Noor", False, "Yeh lijiye Abba jaan, kulhad mein bhaap urati chai! Masterji Salman keh rahe thay ke school ki purani shahteer badalni zaroori hai.", "seriousness", "pour_tea"),
+                ("Ustad Ibrahim", False, "Haan beti, woh school poore gaon ke bachon ka mustaqbil hai. Main us ke liye sab se mazboot pakki lakri chunoonga.", "seriousness", "stir_pot"),
+                ("Masterji Salman", False, "Assalam-o-Alaikum Ibrahim bhai! Thekedar Malik Zafar ne purani haveli se ek bhari shahteer bheji hai taake aap naap le kar kaat dein.", "happiness", "walk_in"),
+                ("Ustad Ibrahim", False, "Wa-Alaikum-Salaam Masterji! Aap befikar rahein, main aaj hi us shahteer ki mazbooti parakh kar kaam shuru karta hoon.", "affection", "measure_wood"),
             ],
             [
-                ("Malik Zafar", False, "Suno Ibrahim! Us purani shahteer ko upar se rang laga kar school mein jorh do, aur asli sheesham ki lakri mere godaam bhej dena!", "anger", "point_stern"),
-                ("Ustad Ibrahim", False, "Malik sahab, kachi aur khokhli lakri bachon ki chhat par lagana dhoka hai! Main apne haathon se aisi be-imaani hargiz nahi karoonga.", "seriousness", "hand_on_heart"),
-                ("Malik Zafar", False, "Zyada usool mat jharo! Agar meri baat na maani to tumhare karkhanay ka saara theka band karwa doonga aur mazdoori bhi rok loonga!", "anger", "point_stern"),
-                ("Noor", False, "Abba jaan, Malik sahab ki moochhein gusse se aise pharphara rahi hain jaise chhat par baitha kabootar daana dekh kar uchhalta hai!", "comedy", "laugh_rub_hands"),
-                ("Ustad Ibrahim", False, "Rizq dene wala upar wala hai Malik sahab, magar school ki chhat mein ek kacha kanda bhi nahi lagega.", "seriousness", "hold_object"),
+                ("Malik Zafar", False, "Suno Ibrahim! Us purani shahteer ko upar se rang laga kar school mein jorh do, aur asli sheesham mere godaam bhej do!", "anger", "point_stern"),
+                ("Ustad Ibrahim", False, "Malik sahab, kachi aur khokhli lakri bachon ki chhat par lagana dhoka hai! Main aisi be-imaani hargiz nahi karoonga.", "seriousness", "plane_wood"),
+                ("Malik Zafar", False, "Zyada usool mat jharo! Meri baat na maani to karkhanay ka theka band karwa doonga aur mazdoori bhi rok loonga!", "anger", "point_stern"),
+                ("Noor", False, "Abba jaan, Malik sahab ki moochhein gusse se aise pharphara rahi hain jaise chhat par baitha kabootar uchhalta hai!", "comedy", "mark_wood"),
+                ("Ustad Ibrahim", False, "Rizq dene wala upar wala hai Malik sahab, magar school ki chhat mein ek kacha kanda bhi nahi lagega.", "seriousness", "carry_timber"),
             ],
             [
-                ("Narrator", True, "Dopahar ko Ustad Ibrahim aur Noor school ke baramday mein pahunche jahan Bibi Ruqayya bachon ki purani kitabein sambhal rahi theen.", "affection", "narration"),
-                ("Bibi Ruqayya", False, "Ibrahim bhai, mere marhoom shauhar ne barson pehle school ki tameer ke liye apni jama poonji haveli ki amaanat mein rakhi thi, jo kabhi na mili.", "sadness", "hand_on_heart"),
-                ("Masterji Salman", False, "Har barsaat mein baramday ki chhat tapakti hai. Agar is mahine marammat na hui to bachon ki parhai ruk jayegi.", "seriousness", "point_stern"),
-                ("Noor", False, "Bibi amma, aap udas mat hon! Abba jaan ke haathon mein aisa hunar hai ke school ki chhat mahal jaisi mazboot banegi!", "affection", "blessing_hands"),
-                ("Ustad Ibrahim", False, "InshaAllah Bibi behan, hum mehnat mein koi kasar nahi chhorenge. Chalo Noor, karkhanay chal kar us purani shahteer ko cheertay hain.", "seriousness", "walk_exit"),
+                ("Narrator", True, "Dopahar ko Ustad Ibrahim aur Noor school ke baramday mein pahunche jahan Bibi Ruqayya purani kitabein sambhal rahi theen.", "affection", "narration"),
+                ("Bibi Ruqayya", False, "Ibrahim bhai, mere marhoom shauhar ne school ki tameer ke liye apni jama poonji haveli ki amaanat mein rakhi thi, jo kabhi na mili.", "sadness", "hand_on_heart"),
+                ("Masterji Salman", False, "Har barsaat mein baramday ki chhat tapakti hai. Is mahine marammat na hui to bachon ki parhai ruk jayegi.", "seriousness", "point_stern"),
+                ("Noor", False, "Bibi amma, aap udas mat hon! Abba jaan ke haathon se school ki chhat mahal jaisi mazboot banegi!", "affection", "measure_wood"),
+                ("Ustad Ibrahim", False, "InshaAllah Bibi behan, hum koi kasar nahi chhorenge. Chalo Noor, karkhanay chal kar us purani shahteer ko aari se cheertay hain.", "seriousness", "carry_timber"),
             ],
             [
                 ("Narrator", True, "Jab Ustad Ibrahim ki aari purani shahteer ke darmiyan pahunchi to andar se ek chhupa hua peetal ka sandookcha khanak utha!", "suspense", "narration"),
-                ("Noor", False, "Abba jaan ruk jaiye! Lakri ke andar to ek band khana bana hai, aur is mein peetal ka sandookcha aur purani mohar wala kagaz hai!", "surprise", "react_shock"),
-                ("Ustad Ibrahim", False, "SubhanAllah! Is kagaz par to Bibi Ruqayya ke shauhar ki mohar aur school ke waqf ki ashrafiyan darj hain!", "realization", "hold_object"),
-                ("Noor", False, "Is ka matlab woh khoyi hui amaanat isi shahteer ke khufia jorh mein mehfooz thi! Yeh to school aur Bibi amma ka haq hai!", "excitement", "hold_object"),
-                ("Ustad Ibrahim", False, "Bilkul beti! Aaj upar wale ne hamari aari ko insaaf ki chabi bana diya. Humein yeh amaanat gawahon ke saamne lautani hogi.", "seriousness", "hand_on_heart"),
+                ("Noor", False, "Abba jaan ruk jaiye! Lakri ke andar band khana bana hai, aur is mein sandookcha aur mohar wala waqf nama hai!", "surprise", "saw_wood"),
+                ("Ustad Ibrahim", False, "SubhanAllah! Is parwane par Bibi Ruqayya ke shauhar ki mohar aur school ke waqf ki ashrafiyan saaf darj hain!", "realization", "read_scroll"),
+                ("Noor", False, "Is ka matlab woh khoyi hui amaanat isi shahteer ke khufia jorh mein mehfooz thi! Yeh school aur Bibi amma ka haq hai!", "excitement", "assemble_joint"),
+                ("Ustad Ibrahim", False, "Bilkul beti! Upar wale ne hamari aari ko insaaf ki chabi bana diya. Humein yeh amaanat gawahon ke saamne lautani hogi.", "seriousness", "read_scroll"),
             ],
             [
-                ("Malik Zafar", False, "Arre wah Ibrahim! Maine khirki se sab dekh liya! Yeh shahteer mere theke se aayi thi, aadha sona tum rakho aur aadha mujhe de do!", "suspense", "whisper_scheme"),
-                ("Ustad Ibrahim", False, "Khبردار Malik Zafar! Yeh yateemon ke school aur bewa ki amaanat hai. Haram ka ek zarra bhi mere ghar ki dehleez paar nahi karega!", "anger", "point_stern"),
+                ("Malik Zafar", False, "Arre wah Ibrahim! Maine khirki se sab dekh liya! Yeh shahteer mere theke se aayi thi, aadha sona tum rakho aur aadha mujhe do!", "suspense", "whisper_scheme"),
+                ("Ustad Ibrahim", False, "Khabardar Malik Zafar! Yeh yateemon ke school aur bewa ki amaanat hai. Haram ka ek zarra bhi mere ghar nahi jayega!", "anger", "point_stern"),
                 ("Malik Zafar", False, "Bade imaandar bante ho? Main abhi panchayat mein shor macha doonga ke Ibrahim ne meri haveli ka khazana chura liya hai!", "anger", "point_stern"),
-                ("Noor", False, "Abba jaan, Malik sahab darwaza bahar se band kar ke bhaag rahe hain! Humein pichhli khirki se nikal kar Masterji tak pahunchna hoga!", "fear", "react_shock"),
-                ("Ustad Ibrahim", False, "Ghabrao mat Noor! Sandookcha aur mohar wala kagaz mazbooti se thamo, sach ka rasta koi tala band nahi kar sakta!", "seriousness", "walk_exit"),
+                ("Noor", False, "Abba jaan, Malik sahab darwaza bahar se band kar ke bhaag rahe hain! Humein pichhli khirki se Masterji tak pahunchna hoga!", "fear", "react_shock"),
+                ("Ustad Ibrahim", False, "Ghabrao mat Noor! Waqf nama aur lakri ka khufia jorh mazbooti se thamo, sach ka rasta koi tala band nahi kar sakta!", "seriousness", "carry_timber"),
             ],
             [
-                ("Narrator", True, "Darya ke ghat wale rastay par Malik Zafar ka munshi unhein rokne daura, magar phislan bhari seerhiyon par comedy tamasha ban gaya!", "comedy", "narration"),
-                ("Noor", False, "Dekhiye Abba jaan! Malik sahab ne jaldi mein kachay kele ki tokri par paon rakh diya aur seedhay mitti ke matkon mein ja gire!", "comedy", "laugh_rub_hands"),
+                ("Narrator", True, "Darya ke ghat wale rastay par Malik Zafar unhein rokne daura, magar phislan bhari seerhiyon par anokha tamasha ban gaya!", "comedy", "narration"),
+                ("Noor", False, "Dekhiye Abba jaan! Malik sahab ne jaldi mein kachay kele par paon rakh diya aur seedhay mitti ke matkon mein ja gire!", "comedy", "laugh_rub_hands"),
                 ("Malik Zafar", False, "Arre koi mujhe is matkay se nikalo! Mera naya waistcoat kichar se bhar gaya, pakro un dono ko!", "anger", "react_shock"),
-                ("Ustad Ibrahim", False, "Malik sahab, doosron ke liye garha khodne wala khud phisalta hai! Hum chhupne nahi, seedhay panchayat mein sach dikhane ja rahe hain.", "seriousness", "walk_in"),
-                ("Masterji Salman", False, "Ibrahim bhai, aap waqt par aa gaye! Haveli ke sehan mein saare buzurg jama hain aur Zafar aap par ilzaam laga raha tha.", "surprise", "point_stern"),
+                ("Ustad Ibrahim", False, "Malik sahab, doosron ke liye garha khodne wala khud phisalta hai! Hum seedhay panchayat mein sach dikhane ja rahe hain.", "seriousness", "carry_timber"),
+                ("Masterji Salman", False, "Ibrahim bhai, aap waqt par aa gaye! Haveli ke sehan mein saare buzurg jama hain aur Zafar ilzaam laga raha tha.", "surprise", "point_stern"),
             ],
             [
-                ("Narrator", True, "Sham dhalay haveli ke puranay daftar mein Masterji Salman ne buzurgon ke saamne purana waqf register khola.", "suspense", "narration"),
-                ("Masterji Salman", False, "Dekhiye buzurgon, bees saal purane register mein saaf likha hai ke shahteer ke khufia jorh par barhai ke khandan ka khaas nishan bana hai.", "seriousness", "hold_object"),
+                ("Narrator", True, "Sham dhalay haveli ke daftar mein Masterji Salman ne buzurgon ke saamne bees saal purana waqf register khola.", "suspense", "narration"),
+                ("Masterji Salman", False, "Dekhiye buzurgon, register mein saaf likha hai ke shahteer ke khufia jorh par karigar khandan ka khaas nishan bana hai.", "seriousness", "read_scroll"),
                 ("Malik Zafar", False, "Yeh sab jhoot hai! Woh sandookcha mera hai, Ibrahim ko kya pata ke us shahteer ka khufia tala kaise khulta hai?", "anger", "point_stern"),
-                ("Noor", False, "Malik sahab, jhoot bolne se pehle yeh to dekh lete ke sandookchay par mor ka nahi, kanwal ke phool ka khufia pech bana hai!", "comedy", "point_stern"),
-                ("Ustad Ibrahim", False, "Kal subah poore gaon ke saamne lakri ka yeh jorh khud gawahi dega ke asli malik aur asli karigar kaun hai.", "seriousness", "hand_on_heart"),
+                ("Noor", False, "Malik sahab, jhoot bolne se pehle dekh lete ke jorh par mor ka nahi, kanwal ke phool ka khufia pech bana hai!", "comedy", "assemble_joint"),
+                ("Ustad Ibrahim", False, "Kal subah poore gaon ke saamne lakri ka yeh jorh khud gawahi dega ke asli malik aur sacha karigar kaun hai.", "seriousness", "present_work"),
             ],
             [
-                ("Narrator", True, "Raat ki khamoshi mein laltain ki roshni talay Ustad Ibrahim aur Masterji ne school ki chhat ke liye nayi sheesham ki karhiyan tayyar keen.", "affection", "narration"),
-                ("Bibi Ruqayya", False, "Ibrahim bhai, itni dhamkiyon ke bawajood aap raat bhar jaag kar school ki khirkiyan aur shahteer jorh rahe hain?", "affection", "blessing_hands"),
-                ("Ustad Ibrahim", False, "Bibi behan, jab niyat saaf ho to thakan nahi hoti. Kal subah aap ke marhoom shauhar ka khwab poora hone wala hai.", "happiness", "carve_wood"),
-                ("Noor", False, "Aur maine har takhti par suraj aur kitabon ka naqsh banaya hai taake subah dhoop aaye to poora kamra jagmaga uthay!", "happiness", "hold_object"),
-                ("Masterji Salman", False, "Sach kehte hain, jis gaon mein Ibrahim jaise imaandar karigar hon wahan andhera zyada der tik nahi sakta.", "affection", "blessing_hands"),
+                ("Narrator", True, "Raat ki khamoshi mein laltain ki roshni talay Ustad Ibrahim aur Noor ne school ki chhat ke liye nayi sheesham ki karhiyan jorheen.", "affection", "narration"),
+                ("Bibi Ruqayya", False, "Ibrahim bhai, itni dhamkiyon ke bawajood aap raat bhar jaag kar school ki khirkiyan aur shahteer tayyar kar rahe hain?", "affection", "blessing_hands"),
+                ("Ustad Ibrahim", False, "Bibi behan, jab niyat saaf ho to thakan nahi hoti. Kal subah aap ke marhoom shauhar ka khwab poora hone wala hai.", "happiness", "plane_wood"),
+                ("Noor", False, "Maine har takhti ko randa laga kar suraj aur kitabon ka naqsh jorh diya hai taake subah poora kamra jagmaga uthay!", "happiness", "assemble_joint"),
+                ("Masterji Salman", False, "Sach hai, jis gaon mein Ibrahim jaise imaandar karigar hon wahan andhera zyada der tik nahi sakta.", "affection", "blessing_hands"),
             ],
             [
-                ("Narrator", True, "Agli subah dhoop khiltay hi haveli ke bade sehan mein saara gaon jama hua aur faislay ki ghari aa pahunchi.", "suspense", "narration"),
-                ("Ustad Ibrahim", False, "Panchayat ke buzurgon! Agar Malik Zafar is sandookchay ke malik hain to bina torey is ka khufia lakri ka pech khol kar dikhayein.", "seriousness", "hold_object"),
-                ("Malik Zafar", False, "Uff... yeh kaisa ajeeb jorh hai! Idhar se khicho to udhar se band ho jata hai... mujh se nahi khulta!", "fear", "react_shock"),
-                ("Ustad Ibrahim", False, "Ab dekhiye — jab kanwal ki patti ko daayein ghuma kar Bibi Ruqayya ke khandan ki angothi rakhi jati hai, to darwaza khud khul jata hai!", "realization", "hold_object"),
-                ("Bibi Ruqayya", False, "Yeh wahi waqf nama aur ashrafiyan hain! Ibrahim bhai ki imaandari ne aaj bees saal purani sachai zinda kar di!", "happiness", "blessing_hands"),
+                ("Narrator", True, "Agli subah dhoop khiltay hi haveli ke bade sehan mein saara gaon jama hua aur insaaf ki ghari aa pahunchi.", "suspense", "narration"),
+                ("Ustad Ibrahim", False, "Panchayat ke buzurgon! Agar Malik Zafar is amaanat ke malik hain to bina torey yeh khufia lakri ka pech khol kar dikhayein.", "seriousness", "present_work"),
+                ("Malik Zafar", False, "Uff... yeh kaisa ajeeb jorh hai! Idhar se khicho to udhar se phans jata hai... mujh se nahi khulta!", "fear", "assemble_joint"),
+                ("Ustad Ibrahim", False, "Ab dekhiye — jab kanwal ki patti ghuma kar Bibi Ruqayya ki khandani mohar milayi jati hai, to khufia khana khud khul jata hai!", "realization", "assemble_joint"),
+                ("Bibi Ruqayya", False, "Yeh wahi waqf nama aur ashrafiyan hain! Ibrahim bhai ki imaandari ne bees saal purani sachai zinda kar di!", "happiness", "read_scroll"),
             ],
             [
-                ("Narrator", True, "Sachai khultay hi Malik Zafar ka sar sharmindagi se jhuk gaya, aur halwai ki dukaan par khushi ki garma garam jalebiyan banne lageen.", "happiness", "narration"),
-                ("Malik Zafar", False, "Mujhe maaf kar do Ibrahim bhai aur Bibi amma! Lalach ne meri aankhon par patti baandh di thi. Main school ki poori marammat ka kharch uthaoonga.", "sadness", "hand_on_heart"),
-                ("Ustad Ibrahim", False, "Ghalti maan kar sudhar jana hi sab se badi bahaduri hai Malik sahab. Aaiye, mil kar bachon mein meethi jalebi baantein!", "affection", "serve_tea"),
-                ("Noor", False, "Wah! Aaj to imaandari ki jeet ke saath garma garam kesari jalebi aur doodh bhi mil gaya — mera to double inam ho gaya!", "comedy", "laugh_rub_hands"),
+                ("Narrator", True, "Sachai khultay hi Malik Zafar ka sar sharmindagi se jhuk gaya, aur halwai ki dukaan par khushi ki jalebiyan banne lageen.", "happiness", "narration"),
+                ("Malik Zafar", False, "Mujhe maaf kar do Ibrahim bhai! Lalach ne meri aankhein band kar di theen. Yeh lijiye aap ki imaandari ki poori ujrat aur school ka chanda.", "sadness", "exchange_payment"),
+                ("Ustad Ibrahim", False, "Ghalti maan kar sudhar jana hi badi bahaduri hai Malik sahab. Yeh mehnat ki halal ujrat school ki nayi mez kursiyon mein lagegi!", "affection", "exchange_payment"),
+                ("Noor", False, "Wah! Aaj imaandari ki jeet ke saath garma garam kesari jalebi aur doodh bhi mil gaya — double khushi ho gayi!", "comedy", "serve_tea"),
                 ("Masterji Salman", False, "Aaj hamare bachon ne kitab se nahi, Ustad Ibrahim ke kirdar se zindagi ka sab se bada sabaq seekha hai.", "happiness", "blessing_hands"),
             ],
             [
-                ("Narrator", True, "Chंद hi dinon mein gaon ke school par sheesham ki nayi mazboot chhat chamak uthi aur aangan bachon ki hansi se goonj utha.", "happiness", "narration"),
+                ("Narrator", True, "Chand hi dinon mein gaon ke school par sheesham ki nayi mazboot chhat chamak uthi aur aangan bachon ki hansi se goonj utha.", "happiness", "narration"),
                 ("Bibi Ruqayya", False, "Jeetay raho Ibrahim bhai aur pyari Noor! Tumhari sachai ne poore gaon ke bachon ko ilm ka mehfooz saya de diya.", "affection", "blessing_hands"),
-                ("Noor", False, "Abba jaan, ab main bhi badi ho kar aisi hi mazboot aur sachchi imaarat banaoongi jo toofan mein bhi na dagmagaye!", "excitement", "hand_on_heart"),
-                ("Ustad Ibrahim", False, "Yaad rakhna bachon — jhoot aur lalach ki deewar rait par khari hoti hai, magar imaandari aur mehnat ki bunyad sadiyon tak qaim rehti hai.", "happiness", "blessing_hands"),
+                ("Noor", False, "Abba jaan, main bhi badi ho kar aisi hi mazboot aur sachchi imaarat banaoongi jo kisi toofan mein na dagmagaye!", "excitement", "present_work"),
+                ("Ustad Ibrahim", False, "Yaad rakhna bachon — jhoot aur lalach ki deewar rait par khari hoti hai, magar imaandari aur hunar ki bunyad sadiyon tak qaim rehti hai.", "happiness", "blessing_hands"),
             ],
         ]
 
