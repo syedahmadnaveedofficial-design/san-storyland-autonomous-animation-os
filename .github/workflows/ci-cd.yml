@@ -36,7 +36,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Deploy hardened FastAPI render worker to Modal (zero-card free tier)
+      - name: Deploy hardened FastAPI render worker to Modal (strict $0.80 cap)
         id: modal_deploy
         env:
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
@@ -66,6 +66,7 @@ jobs:
             WORKER_AUTH_SECRET="$WORKER_AUTH_SECRET" \
             CLOUDFLARE_ACCOUNT_ID="$CLOUDFLARE_ACCOUNT_ID" \
             CLOUDFLARE_API_TOKEN="$CLOUDFLARE_API_TOKEN" \
+            CONTROL_PLANE_URL="https://san-storyland-os-v9.san-storyland.workers.dev" \
             MODAL_MAX_SPEND_USD="0.80" \
             MAX_AUTHORIZED_SPEND_PKR="0" \
             ALLOW_LOCAL_COMPUTE="false"
@@ -82,7 +83,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - name: Provision D1 database and deploy Cloudflare Worker + Dashboard
+      - name: Run D1 migrations 0001 + 0002 and deploy Cloudflare Worker + Dashboard
         working-directory: apps/api
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -102,6 +103,7 @@ jobs:
             sed -i "s|https://san-storyland-storyland-render-worker.hf.space|$WORKER_URL|g" wrangler.toml
           fi
           npx wrangler d1 execute san-storyland-db --remote --yes --file=../../database/migrations/0001_initial.sql
+          npx wrangler d1 execute san-storyland-db --remote --yes --file=../../database/migrations/0002_distributed_firewall_and_admission.sql
           npx wrangler deploy
           if [ -n "$WORKER_AUTH_SECRET" ]; then
             printf "%s" "$WORKER_AUTH_SECRET" | npx wrangler secret put WORKER_AUTH_SECRET
@@ -109,3 +111,43 @@ jobs:
           if [ -n "$OWNER_SESSION_SECRET" ]; then
             printf "%s" "$OWNER_SESSION_SECRET" | npx wrangler secret put OWNER_SESSION_SECRET
           fi
+
+  verify-stage21-preflight:
+    needs: [test-python-engines, deploy-modal-render-worker, deploy-cloudflare-control-plane]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install media & espeak-ng dependencies for targeted neural speech & preflight
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libcairo2-dev pkg-config espeak-ng libsndfile1
+      - name: Execute zero-Modal-spend Stage 21 Preflight & Live Control-Plane Verification
+        env:
+          CONTROL_PLANE_URL: "https://san-storyland-os-v9.san-storyland.workers.dev"
+          MODAL_MAX_SPEND_USD: "0.80"
+          MAX_AUTHORIZED_SPEND_PKR: "0"
+          ALLOW_LOCAL_COMPUTE: "false"
+          WORKER_AUTH_SECRET: ${{ secrets.WORKER_AUTH_SECRET }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          B2_BUCKET_NAME: ${{ secrets.B2_BUCKET_NAME }}
+          B2_ENDPOINT: ${{ secrets.B2_ENDPOINT }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          pip install --upgrade pip
+          pip install -e ".[dev,tts]"
+          echo "=== CONTROL PLANE HEALTH ==="
+          curl -sS https://san-storyland-os-v9.san-storyland.workers.dev/api/health
+          echo ""
+          echo "=== BOOTSTRAP STATUS ==="
+          curl -sS https://san-storyland-os-v9.san-storyland.workers.dev/api/auth/bootstrap-status
+          echo ""
+          python scripts/run_stage21_preflight.py
