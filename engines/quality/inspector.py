@@ -1276,32 +1276,64 @@ class IndependentQualityAssurance:
 
         raw_bytes = png_path.read_bytes()
         b64_images = [base64.b64encode(raw_bytes).decode("ascii")]
-        rubric = (
-            f"You are an independent Animation Art Director pre-inspecting a {asset_kind} asset "
-            "for a traditional South Asian 2D hand-illustrated cartoon (Autodraft style). "
-            "Reject flat primitive rectangles/stick figures, broken anatomy, or photorealistic 3D CGI. "
-            'Return ONLY JSON: {"background_craft": int, "character_craft": int, "anatomical_quality": int, '
-            '"style_cohesion": int, "overall_visual_score": int, "primitive_geometric_detected": bool, '
-            '"critical_defect": bool, "critique": str}'
-        )
+        if asset_kind == "environment":
+            rubric = (
+                "You are an independent Animation Art Director pre-inspecting an empty 2D cartoon ENVIRONMENT "
+                "background plate (NO characters should appear in an empty background plate) for a traditional "
+                "South Asian 2D hand-illustrated cartoon (Autodraft style). Score STRICTLY on a 0 to 100 scale "
+                "(where 0=unusable primitive flat rectangles, 85=strong professional 2D cartoon background, 100=masterpiece). "
+                "Reject flat primitive rectangles, broken geometry, or photorealistic 3D CGI. "
+                'Return ONLY JSON: {"background_craft": int, "style_cohesion": int, "overall_visual_score": int, '
+                '"primitive_geometric_detected": bool, "critical_defect": bool, "critique": str}'
+            )
+        else:
+            rubric = (
+                "You are an independent Animation Art Director pre-inspecting an isolated full-body 2D cartoon "
+                "CHARACTER sprite on a plain background for a traditional South Asian 2D hand-illustrated cartoon "
+                "(Autodraft style). Score STRICTLY on a 0 to 100 scale (where 0=stick figure/primitive circles, "
+                "85=strong hand-illustrated South Asian cartoon character, 100=masterpiece). "
+                "Reject primitive stick/geometric figures, broken anatomy, or photorealistic 3D CGI. "
+                'Return ONLY JSON: {"character_craft": int, "anatomical_quality": int, "style_cohesion": int, '
+                '"overall_visual_score": int, "primitive_geometric_detected": bool, "critical_defect": bool, "critique": str}'
+            )
+
+        def _normalize_scale(res: dict[str, Any] | None) -> dict[str, Any] | None:
+            if res is None:
+                return None
+            score_keys = ("background_craft", "character_craft", "anatomical_quality", "style_cohesion", "overall_visual_score")
+            vals = [float(res[k]) for k in score_keys if isinstance(res.get(k), (int, float)) and float(res[k]) > 0]
+            # Some smaller VLMs emit 1-10 or 1-5 ratings even when asked for 0-100; normalize ONLY when no defect flags are set
+            if (
+                vals
+                and max(vals) <= 10.0
+                and min(vals) >= 4.0
+                and not res.get("primitive_geometric_detected")
+                and not res.get("critical_defect")
+            ):
+                factor = 20.0 if max(vals) <= 5.0 else 10.0
+                for k in score_keys:
+                    if isinstance(res.get(k), (int, float)) and float(res[k]) > 0:
+                        res[k] = int(min(100, round(float(res[k]) * factor)))
+            return res
+
         if cf_account_id and cf_api_token:
             parsed, _ = self._call_cloudflare_vision(
                 cf_account_id, cf_api_token, rubric, [raw_bytes], b64_images
             )
             if parsed is not None:
-                return parsed
+                return _normalize_scale(parsed) or parsed
         if groq_key:
             parsed, _ = self._call_groq_vision(groq_key, rubric, b64_images)
             if parsed is not None:
-                return parsed
+                return _normalize_scale(parsed) or parsed
         if openrouter_key:
             parsed, _ = self._call_openrouter_vision(openrouter_key, rubric, b64_images)
             if parsed is not None:
-                return parsed
+                return _normalize_scale(parsed) or parsed
         if gemini_key:
             parsed, _, _ = self._call_gemini_vision(gemini_key, rubric, b64_images)
             if parsed is not None:
-                return parsed
+                return _normalize_scale(parsed) or parsed
         return {"vision_checked": False, "vision_gate_status": "UNVERIFIED"}
 
     def inspect_keyframes_with_vision(self, mp4_path: Path, duration_sec: float) -> dict[str, Any]:
