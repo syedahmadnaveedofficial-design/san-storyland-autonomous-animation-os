@@ -676,12 +676,15 @@ class IllustratedCharacterStudio:
         if not force_regenerate and key in self._surface_cache and key in self._parts_cache:
             return self._surface_cache[key], True
 
-        png_path = self.get_or_generate_character_png(
-            char,
-            job_id=job_id,
-            force_regenerate=force_regenerate,
-            extra_prompt_guidance=extra_prompt_guidance,
-        )
+        if force_regenerate or extra_prompt_guidance:
+            png_path = self.get_or_generate_character_png(
+                char,
+                job_id=job_id,
+                force_regenerate=force_regenerate,
+                extra_prompt_guidance=extra_prompt_guidance,
+            )
+        else:
+            png_path = self.get_or_generate_character_png(char, job_id=job_id)
         if png_path is None:
             return None, False
 
