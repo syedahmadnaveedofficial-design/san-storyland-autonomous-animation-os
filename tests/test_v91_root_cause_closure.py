@@ -840,3 +840,66 @@ def test_14_part_9_sequence_rig_carpenter_props_and_speech_capability():
     assert voice_cap["g2p_all_scripts_verified"] is True
     assert voice_cap["unauthorized_voice_cloning_used"] is False
     assert len(voice_cap["distinct_base_kokoro_voices"]) >= 4
+
+
+# 11. Autonomous Pre-Render Vision QA Regeneration (Character & Environment)
+def test_autonomous_prerender_vision_qa_regeneration(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    sp = _build_two_scene_screenplay()
+    cas = ContentAddressableAssetCache(local_root=tmp_path / "cas_regen", use_remote_b2=False)
+    char_studio = IllustratedCharacterStudio(cas_cache=cas, cache_dir=tmp_path / "cs_regen", use_b2_cache=False)
+    bg_gen = IllustratedBackgroundGenerator(cas_cache=cas, cache_dir=tmp_path / "bg_regen", use_b2_cache=False)
+    char_studio.cf_account = "mock_acct"
+    char_studio.cf_token = "mock_tok"
+    bg_gen.cf_account = "mock_acct"
+    bg_gen.cf_token = "mock_tok"
+
+    char_calls: list[dict[str, Any]] = []
+    bg_calls: list[dict[str, Any]] = []
+
+    def fake_char_gen(char, job_id=None, *, force_regenerate=False, extra_prompt_guidance=""):
+        char_calls.append({"force": force_regenerate, "guidance": extra_prompt_guidance})
+        key = char_studio._character_cache_key(char)
+        out = char_studio.cache_dir / f"char_{key}.png"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        rgba = char_studio.extract_transparent_rgba(Image.open(io.BytesIO(_make_illustrated_char_png_bytes())))
+        assert rgba is not None
+        rgba.save(out)
+        return out
+
+    def fake_bg_gen(location, preset, time_of_day, weather, width=1920, height=1080, job_id=None, *, force_regenerate=False, extra_prompt_guidance=""):
+        bg_calls.append({"force": force_regenerate, "guidance": extra_prompt_guidance})
+        key = bg_gen.compute_environment_key(preset, location, time_of_day, weather, width, height)
+        out = bg_gen.cache_dir / f"bg_{key}.png"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(_make_illustrated_bg_png_bytes())
+        return out
+
+    monkeypatch.setattr(char_studio, "get_or_generate_character_png", fake_char_gen)
+    monkeypatch.setattr(bg_gen, "get_or_generate_background_png", fake_bg_gen)
+
+    # Vision QA rejects attempt 1, approves attempt 2!
+    c_attempts = {"n": 0}
+    def char_vision(_p: Path, _k: str) -> dict[str, Any]:
+        c_attempts["n"] += 1
+        if c_attempts["n"] == 1:
+            return {"vision_checked": True, "character_craft": 48.0, "critical_defect": True, "critique": "Minor outline break"}
+        return {"vision_checked": True, "character_craft": 88.0, "critical_defect": False, "primitive_geometric_detected": False}
+
+    b_attempts = {"n": 0}
+    def bg_vision(_p: Path, _k: str) -> dict[str, Any]:
+        b_attempts["n"] += 1
+        if b_attempts["n"] == 1:
+            return {"vision_checked": True, "background_craft": 52.0, "critical_defect": True, "critique": "Stray silhouette"}
+        return {"vision_checked": True, "background_craft": 90.0, "critical_defect": False, "primitive_geometric_detected": False}
+
+    c_contract = char_studio.prepare_character_contract(sp.characters[0], vision_inspector=char_vision, max_regen_attempts=2)
+    assert c_contract.quality_status == AssetQualityStatus.PROFESSIONAL_APPROVED
+    assert len(char_calls) == 2
+    assert char_calls[0]["force"] is False
+    assert char_calls[1]["force"] is True and bool(char_calls[1]["guidance"])
+
+    e_contract = bg_gen.prepare_environment_contract(sp.scenes[0], vision_inspector=bg_vision, max_regen_attempts=2)
+    assert e_contract.quality_status == AssetQualityStatus.PROFESSIONAL_APPROVED
+    assert len(bg_calls) == 2
+    assert bg_calls[0]["force"] is False
+    assert bg_calls[1]["force"] is True and bool(bg_calls[1]["guidance"])
