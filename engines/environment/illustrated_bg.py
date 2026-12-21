@@ -200,33 +200,39 @@ class IllustratedBackgroundGenerator:
         width: int = 1920,
         height: int = 1080,
         job_id: str | None = None,
+        *,
+        force_regenerate: bool = False,
+        extra_prompt_guidance: str = "",
     ) -> Path | None:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         key = self.compute_environment_key(preset, location, time_of_day, weather, width, height)
         out_png = self.cache_dir / f"bg_{key}.png"
-        if out_png.exists() and out_png.stat().st_size > 4_000:
-            self._last_failure_reasons.pop(key, None)
-            return out_png
+        if not force_regenerate:
+            if out_png.exists() and out_png.stat().st_size > 4_000:
+                self._last_failure_reasons.pop(key, None)
+                return out_png
 
-        # 1. Check Content-Addressable Asset Cache (CAS)
-        cas_hit = self.cas.lookup_approved_asset("environment_layer", key)
-        if cas_hit is not None:
-            blob_path, _meta = cas_hit
-            out_png.write_bytes(blob_path.read_bytes())
-            self._last_failure_reasons.pop(key, None)
-            return out_png
+            # 1. Check Content-Addressable Asset Cache (CAS)
+            cas_hit = self.cas.lookup_approved_asset("environment_layer", key)
+            if cas_hit is not None:
+                blob_path, _meta = cas_hit
+                out_png.write_bytes(blob_path.read_bytes())
+                self._last_failure_reasons.pop(key, None)
+                return out_png
 
-        # 2. Check cross-container persistent Backblaze B2 cache
-        b2 = self._get_b2_storage()
-        b2_key = f"cache/backgrounds/bg_{key}.png"
-        if b2 is not None:
-            try:
-                b2.download_private_file(b2_key, out_png)
-                if out_png.exists() and out_png.stat().st_size > 4_000:
-                    self._last_failure_reasons.pop(key, None)
-                    return out_png
-            except Exception:
-                out_png.unlink(missing_ok=True)
+            # 2. Check cross-container persistent Backblaze B2 cache
+            b2 = self._get_b2_storage()
+            b2_key = f"cache/backgrounds/bg_{key}.png"
+            if b2 is not None:
+                try:
+                    b2.download_private_file(b2_key, out_png)
+                    if out_png.exists() and out_png.stat().st_size > 4_000:
+                        self._last_failure_reasons.pop(key, None)
+                        return out_png
+                except Exception:
+                    out_png.unlink(missing_ok=True)
+        else:
+            out_png.unlink(missing_ok=True)
 
         if not self.cf_account or not self.cf_token:
             self._last_failure_reasons[key] = "Cloudflare Workers AI credentials unavailable"
@@ -257,6 +263,8 @@ class IllustratedBackgroundGenerator:
             f"{scene_desc}. Time of day: {time_of_day}. Weather: {weather.replace('_', ' ')}. "
             f"{self.STYLE_LOCK}."
         )
+        if extra_prompt_guidance:
+            prompt = f"{prompt} {extra_prompt_guidance}"
         url = f"https://api.cloudflare.com/client/v4/accounts/{self.cf_account}/ai/run/{self.MODEL_ID}"
 
         img_bytes: bytes | None = None
@@ -329,11 +337,6 @@ class IllustratedBackgroundGenerator:
                     self.NEURONS_PER_GENERATION,
                     job_id=job_id,
                 )
-            if b2 is not None:
-                try:
-                    b2.upload_private_file(out_png, b2_key, "image/png", job_id=job_id)
-                except Exception:
-                    pass
             self._last_failure_reasons.pop(key, None)
             return out_png
         except Exception as exc:
@@ -353,10 +356,12 @@ class IllustratedBackgroundGenerator:
         job_id: str | None = None,
         allow_internal_placeholder: bool = False,
         vision_inspector: Callable[[Path, str], dict[str, Any]] | None = None,
+        max_regen_attempts: int = 2,
     ) -> EnvironmentAssetContract:
         """
-        Steps 5, 6 & 7: Prepares, validates, and indexes the scene's illustrated environment
-        into the private SHA-256 CAS under Design by Contract.
+        Steps 5, 6 & 7: Prepares, validates under Design by Contract, performs bounded
+        autonomous regeneration on Vision QA rejection, and indexes approved environments
+        into the private SHA-256 CAS.
         """
         key = self.compute_environment_key(
             scene.environment_preset, scene.location, scene.time_of_day, scene.weather, width, height
@@ -365,24 +370,33 @@ class IllustratedBackgroundGenerator:
         if cached is not None and cached.quality_status == AssetQualityStatus.PROFESSIONAL_APPROVED:
             return cached
 
-        png_path = self.get_or_generate_background_png(
-            location=scene.location,
-            preset=scene.environment_preset,
-            time_of_day=scene.time_of_day,
-            weather=scene.weather,
-            width=width,
-            height=height,
-            job_id=job_id,
-        )
-
         ground_meta = {
             "walkable_y_min_norm": 0.62,
             "walkable_y_max_norm": 0.94,
             "horizon_y_norm": 0.56,
         }
         persp_meta = {"far_scale": 0.68, "mid_scale": 0.98, "near_scale": 1.16}
+        attempts_budget = max(1, max_regen_attempts if (self.cf_account and self.cf_token) else 1)
+        extra_guidance = ""
+        last_rejected_contract: EnvironmentAssetContract | None = None
 
-        if png_path is not None and png_path.exists():
+        for regen_idx in range(attempts_budget):
+            force_regen = regen_idx > 0
+            png_path = self.get_or_generate_background_png(
+                location=scene.location,
+                preset=scene.environment_preset,
+                time_of_day=scene.time_of_day,
+                weather=scene.weather,
+                width=width,
+                height=height,
+                job_id=job_id,
+                force_regenerate=force_regen,
+                extra_prompt_guidance=extra_guidance,
+            )
+
+            if not (png_path is not None and png_path.exists()):
+                break
+
             analysis = self.analyze_environment_image(png_path, scene.time_of_day, scene.weather)
             vision_info: dict[str, Any] = {}
             vision_rejected = False
@@ -400,7 +414,7 @@ class IllustratedBackgroundGenerator:
                     )
 
             if not analysis["valid"] or vision_rejected:
-                contract = EnvironmentAssetContract(
+                last_rejected_contract = EnvironmentAssetContract(
                     location_id=scene.location,
                     preset=scene.environment_preset,
                     persistent_location_hash=key,
@@ -408,7 +422,11 @@ class IllustratedBackgroundGenerator:
                     provenance=AssetProvenanceRecord(
                         provider="cloudflare_workers_ai",
                         model_id=self.MODEL_ID,
-                        generation_params={"preset": scene.environment_preset, "steps": 4},
+                        generation_params={
+                            "preset": scene.environment_preset,
+                            "steps": 4,
+                            "regen_attempt": regen_idx + 1,
+                        },
                     ),
                     artwork_type="illustrated_2d_layered",
                     ground_plane_metadata=ground_meta,
@@ -420,8 +438,15 @@ class IllustratedBackgroundGenerator:
                     local_cache_path=str(png_path),
                     rejection_reason=vision_reason or "Flat or invalid environment image contrast",
                 )
-                self._contract_cache[key] = contract
-                return contract
+                if regen_idx + 1 < attempts_budget:
+                    extra_guidance = (
+                        "Richly detailed wide 16:9 traditional 2D hand-painted South Asian storybook "
+                        "scenery with crisp dark-brown ink outlines, warm cel-shaded gouache colors, "
+                        "clear walkable foreground ground plane, ZERO characters, ZERO people, ZERO text."
+                    )
+                    continue
+                self._contract_cache[key] = last_rejected_contract
+                return last_rejected_contract
 
             prov = AssetProvenanceRecord(
                 provider="cloudflare_workers_ai",
@@ -431,6 +456,7 @@ class IllustratedBackgroundGenerator:
                     "time_of_day": scene.time_of_day,
                     "weather": scene.weather,
                     "resolution": f"{width}x{height}",
+                    "regen_attempt": regen_idx + 1,
                 },
             )
             cas_rec = self.cas.put_approved_asset(
@@ -465,6 +491,10 @@ class IllustratedBackgroundGenerator:
             )
             self._contract_cache[key] = contract
             return contract
+
+        if last_rejected_contract is not None:
+            self._contract_cache[key] = last_rejected_contract
+            return last_rejected_contract
 
         fail_reason = self._last_failure_reasons.get(
             key, "Illustrated environment asset unavailable"
