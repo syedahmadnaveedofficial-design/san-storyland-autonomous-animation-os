@@ -303,35 +303,41 @@ class IllustratedCharacterStudio:
         self,
         char: CharacterAppearance,
         job_id: str | None = None,
+        *,
+        force_regenerate: bool = False,
+        extra_prompt_guidance: str = "",
     ) -> Path | None:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         key = self._character_cache_key(char)
         out_png = self.cache_dir / f"char_{key}.png"
 
-        # 1. Local verified file hit
-        if out_png.exists() and out_png.stat().st_size > 512:
-            self._last_failure_reasons.pop(key, None)
-            return out_png
+        if not force_regenerate:
+            # 1. Local verified file hit
+            if out_png.exists() and out_png.stat().st_size > 512:
+                self._last_failure_reasons.pop(key, None)
+                return out_png
 
-        # 2. Private Content-Addressable Asset Cache (CAS) hit
-        cas_hit = self.cas.lookup_approved_asset("character_model_sheet", key)
-        if cas_hit is not None:
-            blob_path, _meta = cas_hit
-            out_png.write_bytes(blob_path.read_bytes())
-            self._last_failure_reasons.pop(key, None)
-            return out_png
+            # 2. Private Content-Addressable Asset Cache (CAS) hit (approved assets only)
+            cas_hit = self.cas.lookup_approved_asset("character_model_sheet", key)
+            if cas_hit is not None:
+                blob_path, _meta = cas_hit
+                out_png.write_bytes(blob_path.read_bytes())
+                self._last_failure_reasons.pop(key, None)
+                return out_png
 
-        # 3. Legacy Backblaze B2 cache promotion (`cache/characters/char_<key>.png`)
-        b2 = self._get_b2_storage()
-        b2_legacy_key = f"cache/characters/char_{key}.png"
-        if b2 is not None:
-            try:
-                b2.download_private_file(b2_legacy_key, out_png)
-                if out_png.exists() and out_png.stat().st_size > 512:
-                    self._last_failure_reasons.pop(key, None)
-                    return out_png
-            except Exception:
-                out_png.unlink(missing_ok=True)
+            # 3. Legacy Backblaze B2 cache promotion (`cache/characters/char_<key>.png`)
+            b2 = self._get_b2_storage()
+            b2_legacy_key = f"cache/characters/char_{key}.png"
+            if b2 is not None:
+                try:
+                    b2.download_private_file(b2_legacy_key, out_png)
+                    if out_png.exists() and out_png.stat().st_size > 512:
+                        self._last_failure_reasons.pop(key, None)
+                        return out_png
+                except Exception:
+                    out_png.unlink(missing_ok=True)
+        else:
+            out_png.unlink(missing_ok=True)
 
         if not self.cf_account or not self.cf_token:
             self._last_failure_reasons[key] = "Cloudflare Workers AI credentials unavailable"
@@ -354,6 +360,8 @@ class IllustratedCharacterStudio:
                 return None
 
         prompt = self._build_character_prompt(char)
+        if extra_prompt_guidance:
+            prompt = f"{prompt} {extra_prompt_guidance}"
         deterministic_seed = int(key[:8], 16) % 2_000_000_000
         url = (
             f"https://api.cloudflare.com/client/v4/accounts/{self.cf_account}"
@@ -438,11 +446,6 @@ class IllustratedCharacterStudio:
                     self.NEURONS_PER_GENERATION,
                     job_id=job_id,
                 )
-            if b2 is not None:
-                try:
-                    b2.upload_private_file(out_png, b2_legacy_key, "image/png", job_id=job_id)
-                except Exception:
-                    pass
             self._last_failure_reasons.pop(key, None)
             return out_png
         except Exception as exc:
@@ -460,10 +463,13 @@ class IllustratedCharacterStudio:
         job_id: str | None = None,
         allow_internal_placeholder: bool = False,
         vision_inspector: Callable[[Path, str], dict[str, Any]] | None = None,
+        max_regen_attempts: int = 2,
     ) -> CharacterAssetContract:
         """
         Step 5, 6 & 7: Prepares and validates the character asset under Design by Contract,
-        indexes `PROFESSIONAL_APPROVED` sprites in the SHA-256 CAS, and returns the contract.
+        performs bounded autonomous regeneration if Vision QA or alpha/rig checks reject
+        attempt 1, indexes `PROFESSIONAL_APPROVED` sprites in the SHA-256 CAS, and returns
+        the contract.
         """
         key = self._character_cache_key(char)
         cached_contract = self._contract_cache.get(key)
@@ -474,11 +480,30 @@ class IllustratedCharacterStudio:
         ):
             return cached_contract
 
-        surf, used_illustrated = self.prepare_character(char, job_id=job_id)
         png_path = self.cache_dir / f"char_{key}.png"
         canonical_h = self.canonical_height_scale(char)
+        attempts_budget = max(1, max_regen_attempts if (self.cf_account and self.cf_token) else 1)
+        extra_guidance = ""
+        last_rejected_contract: CharacterAssetContract | None = None
 
-        if used_illustrated and surf is not None and png_path.exists():
+        for regen_idx in range(attempts_budget):
+            force_regen = regen_idx > 0
+            if force_regen:
+                self._surface_cache.pop(key, None)
+                self._parts_cache.pop(key, None)
+                self._meta_cache.pop(key, None)
+                png_path.unlink(missing_ok=True)
+
+            surf, used_illustrated = self.prepare_character(
+                char,
+                job_id=job_id,
+                force_regenerate=force_regen,
+                extra_prompt_guidance=extra_guidance,
+            )
+
+            if not (used_illustrated and surf is not None and png_path.exists()):
+                break
+
             rgba_img = Image.open(png_path).convert("RGBA")
             alpha_info = self.validate_alpha_and_proportions(rgba_img)
             parts = self._parts_cache.get(key)
@@ -512,7 +537,7 @@ class IllustratedCharacterStudio:
                     vision_reason
                     or ("Alpha/proportion check failed" if not alpha_info["alpha_valid"] else "14-part rig decomposition incompatible")
                 )
-                contract = CharacterAssetContract(
+                last_rejected_contract = CharacterAssetContract(
                     character_id=char.character_id,
                     character_name=char.name,
                     persistent_identity_hash=key,
@@ -520,7 +545,11 @@ class IllustratedCharacterStudio:
                     provenance=AssetProvenanceRecord(
                         provider="cloudflare_workers_ai",
                         model_id=self.MODEL_ID,
-                        generation_params={"steps": 4, "character_id": char.character_id},
+                        generation_params={
+                            "steps": 4,
+                            "character_id": char.character_id,
+                            "regen_attempt": regen_idx + 1,
+                        },
                     ),
                     artwork_type="illustrated_2d_hand_drawn",
                     rig_compatibility={
@@ -539,8 +568,15 @@ class IllustratedCharacterStudio:
                     local_cache_path=str(png_path),
                     rejection_reason=reason,
                 )
-                self._contract_cache[key] = contract
-                return contract
+                if regen_idx + 1 < attempts_budget:
+                    extra_guidance = (
+                        "Strictly single centered full-body standing traditional 2D cartoon character "
+                        "from head to shoes with clean dark-brown ink outline on pure solid white #FFFFFF "
+                        "background, crisp cel shading, warm natural anatomy, NO artifacts, NO background scenery."
+                    )
+                    continue
+                self._contract_cache[key] = last_rejected_contract
+                return last_rejected_contract
 
             prov = AssetProvenanceRecord(
                 provider="cloudflare_workers_ai",
@@ -550,6 +586,7 @@ class IllustratedCharacterStudio:
                     "identity_hash": key,
                     "archetype": char.archetype,
                     "clothing_style": char.clothing_style,
+                    "regen_attempt": regen_idx + 1,
                 },
             )
             cas_rec = self.cas.put_approved_asset(
@@ -591,6 +628,10 @@ class IllustratedCharacterStudio:
             self._contract_cache[key] = contract
             return contract
 
+        if last_rejected_contract is not None:
+            self._contract_cache[key] = last_rejected_contract
+            return last_rejected_contract
+
         fail_reason = self._last_failure_reasons.get(
             key, "Illustrated character asset unavailable"
         )
@@ -627,12 +668,20 @@ class IllustratedCharacterStudio:
         self,
         char: CharacterAppearance,
         job_id: str | None = None,
+        *,
+        force_regenerate: bool = False,
+        extra_prompt_guidance: str = "",
     ) -> tuple[cairo.ImageSurface | None, bool]:
         key = self._character_cache_key(char)
-        if key in self._surface_cache and key in self._parts_cache:
+        if not force_regenerate and key in self._surface_cache and key in self._parts_cache:
             return self._surface_cache[key], True
 
-        png_path = self.get_or_generate_character_png(char, job_id=job_id)
+        png_path = self.get_or_generate_character_png(
+            char,
+            job_id=job_id,
+            force_regenerate=force_regenerate,
+            extra_prompt_guidance=extra_prompt_guidance,
+        )
         if png_path is None:
             return None, False
 
