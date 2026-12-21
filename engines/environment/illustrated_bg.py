@@ -382,17 +382,28 @@ class IllustratedBackgroundGenerator:
 
         for regen_idx in range(attempts_budget):
             force_regen = regen_idx > 0
-            png_path = self.get_or_generate_background_png(
-                location=scene.location,
-                preset=scene.environment_preset,
-                time_of_day=scene.time_of_day,
-                weather=scene.weather,
-                width=width,
-                height=height,
-                job_id=job_id,
-                force_regenerate=force_regen,
-                extra_prompt_guidance=extra_guidance,
-            )
+            if force_regen or extra_guidance:
+                png_path = self.get_or_generate_background_png(
+                    location=scene.location,
+                    preset=scene.environment_preset,
+                    time_of_day=scene.time_of_day,
+                    weather=scene.weather,
+                    width=width,
+                    height=height,
+                    job_id=job_id,
+                    force_regenerate=force_regen,
+                    extra_prompt_guidance=extra_guidance,
+                )
+            else:
+                png_path = self.get_or_generate_background_png(
+                    location=scene.location,
+                    preset=scene.environment_preset,
+                    time_of_day=scene.time_of_day,
+                    weather=scene.weather,
+                    width=width,
+                    height=height,
+                    job_id=job_id,
+                )
 
             if not (png_path is not None and png_path.exists()):
                 break
