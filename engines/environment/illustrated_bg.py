@@ -356,7 +356,7 @@ class IllustratedBackgroundGenerator:
         job_id: str | None = None,
         allow_internal_placeholder: bool = False,
         vision_inspector: Callable[[Path, str], dict[str, Any]] | None = None,
-        max_regen_attempts: int = 2,
+        max_regen_attempts: int = 3,
     ) -> EnvironmentAssetContract:
         """
         Steps 5, 6 & 7: Prepares, validates under Design by Contract, performs bounded
