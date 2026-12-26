@@ -4,7 +4,10 @@ import hashlib
 import inspect
 import json
 import math
+import queue
 import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -295,10 +298,14 @@ class Native60FPSVectorRenderer:
 
         # 1. Pre-render/cache static 1920x1080 illustrated background ONCE per scene
         #    Enforces Step 5 contract refusal of unauthorized placeholders!
+        t_render_start = time.monotonic()
         bg_surface, used_illustrated_bg = self._prepare_static_bg_surface(
             scene, width, height, job_id, allow_internal_placeholder=allow_internal_placeholder
         )
         self.compositor.analyze_background(bg_surface)
+        lighting_overlay_surface = self.compositor.build_static_lighting_overlay(
+            width, height, time_of_day=scene.time_of_day, weather=scene.weather
+        )
 
         # 2. Pre-generate/validate each character's contract & 14-part articulated sprite ONCE per scene.
         illustrated_char_flags: dict[str, bool] = {}
@@ -361,8 +368,10 @@ class Native60FPSVectorRenderer:
             "-i", "-",
             "-i", str(master_audio_wav),
             "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", "20",
+            "-preset", "superfast",
+            "-tune", "animation",
+            "-crf", "19",
+            "-threads", "2",
             "-pix_fmt", "yuv420p",
             "-colorspace", "bt709",
             "-color_primaries", "bt709",
@@ -388,8 +397,28 @@ class Native60FPSVectorRenderer:
         )
         assert proc.stdin is not None
 
+        # Double-buffered async writer overlaps Cairo rasterization with FFmpeg libx264 encoding
+        frame_queue: queue.Queue[bytes | None] = queue.Queue(maxsize=2)
+        writer_errors: list[BaseException] = []
+
+        def _ffmpeg_writer() -> None:
+            try:
+                while True:
+                    chunk = frame_queue.get()
+                    if chunk is None:
+                        break
+                    proc.stdin.write(chunk)
+            except BaseException as exc:  # pragma: no cover
+                writer_errors.append(exc)
+
+        writer_thread = threading.Thread(target=_ffmpeg_writer, daemon=True)
+        writer_thread.start()
+
         draw_char_fn = self.illustrated_char_studio.draw_character
         draw_accepts_facing = self._callable_accepts_kwarg(draw_char_fn, "facing")
+        draw_accepts_placeholder = self._callable_accepts_kwarg(
+            draw_char_fn, "allow_internal_placeholder"
+        )
         get_telemetry_fn = getattr(
             self.illustrated_char_studio, "get_last_joint_telemetry", None
         )
@@ -443,6 +472,9 @@ class Native60FPSVectorRenderer:
 
                 # 1. Blit cached 1920x1080 illustrated background (<1ms!)
                 ctx.set_source_surface(bg_surface, 0, 0)
+                ctx.get_source().set_filter(
+                    cairo.FILTER_FAST if abs(cam.zoom - 1.0) < 1e-4 else cairo.FILTER_BILINEAR
+                )
                 ctx.paint()
 
                 # 2. Dedicated Food & Cooking Animation Props (stove/patila environment anchor)
@@ -522,7 +554,7 @@ class Native60FPSVectorRenderer:
                         "progress": progress,
                         "job_id": job_id,
                     }
-                    if self._callable_accepts_kwarg(draw_char_fn, "allow_internal_placeholder"):
+                    if draw_accepts_placeholder:
                         draw_kwargs["allow_internal_placeholder"] = allow_internal_placeholder
                     if draw_accepts_facing:
                         draw_kwargs["facing"] = facing
@@ -588,19 +620,21 @@ class Native60FPSVectorRenderer:
                 # 4. Foreground living weather overlay (winter fog, rain, snow)
                 self.env_studio._draw_weather(ctx, width, height, scene.weather, t)
 
-                # 5. Unified scene lighting & color-grading pass across background + characters
-                self.compositor.apply_lighting_integration(
-                    ctx,
-                    width,
-                    height,
-                    time_of_day=scene.time_of_day,
-                    weather=scene.weather,
-                )
+                # 5. Unified scene lighting & color-grading pass (pre-cached 1080p overlay blit <0.4ms!)
+                ctx.set_source_surface(lighting_overlay_surface, 0, 0)
+                ctx.get_source().set_filter(cairo.FILTER_FAST)
+                ctx.paint()
 
                 ctx.restore()
                 surface.flush()
-                proc.stdin.write(surface.get_data())
+                if writer_errors:
+                    raise RuntimeError(f"FFmpeg async writer failed: {writer_errors[0]}")
+                frame_queue.put(bytes(surface.get_data()))
 
+            frame_queue.put(None)
+            writer_thread.join(timeout=120.0)
+            if writer_errors:
+                raise RuntimeError(f"FFmpeg async writer failed: {writer_errors[0]}")
             proc.stdin.close()
             stderr = proc.stderr.read() if proc.stderr else b""
             proc.wait()
@@ -609,8 +643,17 @@ class Native60FPSVectorRenderer:
                     f"FFmpeg scene encode failed: {stderr.decode('utf-8', errors='ignore')[-500:]}"
                 )
         finally:
+            try:
+                frame_queue.put_nowait(None)
+            except Exception:
+                pass
+            if writer_thread.is_alive():
+                writer_thread.join(timeout=5.0)
             if proc.poll() is None:
                 proc.kill()
+
+        render_wall_sec = round(max(1e-4, time.monotonic() - t_render_start), 3)
+        fps_achieved = round(total_frames / render_wall_sec, 2)
 
         if self.cache_dir:
             cached = self.cache_dir / f"{scene.scene_id}_{cache_key}.mp4"
@@ -624,6 +667,10 @@ class Native60FPSVectorRenderer:
             "frames_rendered": total_frames,
             "fps": fps,
             "resolution": f"{width}x{height}",
+            "render_wall_sec": render_wall_sec,
+            "fps_achieved": fps_achieved,
+            "double_buffered_ffmpeg": True,
+            "static_lighting_overlay_cached": True,
             "articulation_telemetry": {
                 "head_deg_range": head_tracker.span,
                 "r_arm_deg_range": r_arm_tracker.span,
