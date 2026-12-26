@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from core.memory.creative_memory import CreativeMemoryStore
+from core.orchestrator.compute_router import RemoteComputeRouter
 from core.orchestrator.pipeline import AutonomousProductionPipeline
 from core.orchestrator.state_machine import ProductionJobRecord
 from engines.food.prop_interaction import InteractivePropEngine
@@ -328,6 +329,7 @@ async def main() -> None:
             for k, v in prop_reports.items()
         },
         "distributed_d1_lease_probe": d1_lease_report,
+        "compute_router_snapshot": RemoteComputeRouter(fw).snapshot_routing_table(),
         "live_vision_qa_discovery": vision_discovery,
     }
     print("STAGE21_PREFLIGHT_EVIDENCE_JSON_START")
