@@ -903,3 +903,48 @@ def test_autonomous_prerender_vision_qa_regeneration(monkeypatch: pytest.MonkeyP
     assert len(bg_calls) == 2
     assert bg_calls[0]["force"] is False
     assert bg_calls[1]["force"] is True and bool(bg_calls[1]["guidance"])
+
+
+# 12. Optimized 1080p60 Double-Buffered Renderer Throughput Benchmark & Multi-Provider Compute Router
+def test_optimized_renderer_throughput_and_compute_router(tmp_path: Path):
+    from core.orchestrator.compute_router import RemoteComputeRouter
+    from engines.rendering.renderer import Native60FPSVectorRenderer
+
+    fw = ZeroCostFinancialFirewall(initial_modal_used_usd=0.70)
+    router = RemoteComputeRouter(fw)
+    table = router.snapshot_routing_table()
+    assert table["story_llm"]["eligible"] is True
+    assert table["asset_generation"]["selected_provider"] == "cloudflare_workers_ai"
+    assert table["private_storage"]["selected_provider"] == "backblaze_b2"
+    # Under $0.80 cap ($0.10 remaining), a $0.185 full episode render MUST fail closed
+    assert table["scene_rendering"]["eligible"] is False
+    assert table["scene_rendering"]["selected_provider"] is None
+
+    # Render a real 2.0s 1920x1080 @ 60 FPS (120 frames) scene with cached lighting overlay
+    # + double-buffered FFmpeg `-tune animation` to measure real remote throughput!
+    sp = _build_two_scene_screenplay()
+    sc = sp.scenes[0].model_copy(update={"shot_duration_sec": 2.0})
+    chars = {c.character_id: c for c in sp.characters}
+    wav = tmp_path / "bench_audio.wav"
+    _write_speech_like_wav(wav, duration_sec=2.0)
+    out_mp4 = tmp_path / "bench_1080p60.mp4"
+
+    renderer = Native60FPSVectorRenderer(firewall=fw, cache_dir=tmp_path / "rcache")
+    stats = renderer.render_scene(
+        scene=sc,
+        characters_by_id=chars,
+        viseme_timeline=[],
+        master_audio_wav=wav,
+        out_mp4=out_mp4,
+        width=1920,
+        height=1080,
+        fps=60,
+        job_id="bench_throughput",
+        allow_internal_placeholder=True,
+    )
+    assert out_mp4.exists() and out_mp4.stat().st_size > 15_000
+    assert stats["frames_rendered"] == 120
+    assert stats["render_wall_sec"] > 0.0
+    assert stats["fps_achieved"] > 5.0
+    assert stats["double_buffered_ffmpeg"] is True
+    assert stats["static_lighting_overlay_cached"] is True
