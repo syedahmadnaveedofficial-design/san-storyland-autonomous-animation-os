@@ -454,18 +454,35 @@ class AutonomousProductionPipeline:
                 render_scene_remote = _modal.Function.from_name(
                     "san-storyland-render-worker-v9", "render_scene_remote"
                 )
-                payloads = [
-                    {
-                        "job_id": job.job_id,
-                        "language": req.language.value,
-                        "width": req.width,
-                        "height": req.height,
-                        "fps": req.target_fps,
-                        "scene": sc.model_dump(mode="json"),
-                        "characters_by_id": {k: v.model_dump(mode="json") for k, v in chars_by_id.items()},
-                    }
-                    for sc in scenes_to_render
-                ]
+                payloads = []
+                for sc in scenes_to_render:
+                    # Reuse Gate B/F synthesized audio & Viterbi visemes in private B2 so
+                    # Modal scene containers skip 12x redundant Kokoro-82M model loads!
+                    master_wav = work_dir / "audio" / f"{sc.scene_id}_master.wav"
+                    self.audio_master.mix_and_master_scene(
+                        scene_line_wavs[sc.scene_id],
+                        sc.shot_duration_sec,
+                        sc.music_mood,
+                        master_wav,
+                        sfx_cues=sc.sound_effects,
+                    )
+                    audio_b2_key = f"jobs/{job.job_id}/audio/{sc.scene_id}_master.wav"
+                    self.storage.upload_private_file(
+                        master_wav, audio_b2_key, "audio/wav", job_id=job.job_id
+                    )
+                    payloads.append(
+                        {
+                            "job_id": job.job_id,
+                            "language": req.language.value,
+                            "width": req.width,
+                            "height": req.height,
+                            "fps": req.target_fps,
+                            "scene": sc.model_dump(mode="json"),
+                            "characters_by_id": {k: v.model_dump(mode="json") for k, v in chars_by_id.items()},
+                            "master_audio_b2_key": audio_b2_key,
+                            "visemes": [vf.model_dump(mode="json") for vf in scene_visemes[sc.scene_id]],
+                        }
+                    )
                 results = [r async for r in render_scene_remote.map.aio(payloads)]
                 rendered_by_id = {sc.scene_id: res for sc, res in zip(scenes_to_render, results)}
                 for sc in screenplay.scenes:
