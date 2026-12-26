@@ -926,7 +926,14 @@ def test_optimized_renderer_throughput_and_compute_router(tmp_path: Path):
     sc = sp.scenes[0].model_copy(update={"shot_duration_sec": 2.0})
     chars = {c.character_id: c for c in sp.characters}
     wav = tmp_path / "bench_audio.wav"
-    _write_speech_like_wav(wav, duration_sec=2.0)
+    sr = 48000
+    t_arr = np.linspace(0.0, 2.0, int(sr * 2.0), endpoint=False)
+    pcm = (np.sin(2.0 * np.pi * 220.0 * t_arr) * 8000.0).astype(np.int16)
+    with wave.open(str(wav), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(pcm.tobytes())
     out_mp4 = tmp_path / "bench_1080p60.mp4"
 
     renderer = Native60FPSVectorRenderer(firewall=fw, cache_dir=tmp_path / "rcache")
