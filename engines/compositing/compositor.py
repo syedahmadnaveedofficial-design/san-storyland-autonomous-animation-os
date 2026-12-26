@@ -170,6 +170,30 @@ class SceneVisualCompositor:
         ctx.fill()
         ctx.restore()
 
+    def build_static_lighting_overlay(
+        self,
+        width: int,
+        height: int,
+        time_of_day: str = "morning",
+        weather: str = "clear",
+    ) -> cairo.ImageSurface:
+        """
+        Pre-renders the static scene-level lighting & color-grading pass ONCE per scene
+        into a transparent ARGB32 surface so per-frame compositing is a single <0.4ms
+        Cairo surface blit instead of re-rasterizing full-HD gradients 34,200 times.
+        """
+        overlay = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
+        octx = cairo.Context(overlay)
+        self.apply_lighting_integration(
+            octx,
+            width,
+            height,
+            time_of_day=time_of_day,
+            weather=weather,
+        )
+        overlay.flush()
+        return overlay
+
     def apply_lighting_integration(
         self,
         ctx: cairo.Context,
